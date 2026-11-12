@@ -28,7 +28,13 @@ Do not download or use `volunteer_id_map.*`.
 
 ```bash
 uv run python -m pab.download   # JSON event logs only, no screenshots
+uv run python -m pab.samples    # decision samples -> data/samples/
 ```
+
+The paper's labeled samples are not released, so `pab.samples` builds them: positives are
+LLM-session onsets, negatives are matched non-LLM moments (same user, split, and preceding
+app). The agent only ever sees events that started before the decision time. Each user's
+first 40% of active days are warm-up (memory only); the rest are scored.
 
 ## Development
 
