@@ -1,0 +1,39 @@
+# wake-sleep-memory
+
+Research harness for COS 597 Project 2: **does ranking memories by importance — for both
+retrieval and forgetting — help an always-on agent decide when and how to help?**
+
+Every condition is a *wake/sleep* agent:
+
+- **Wake** — replay a user's screen-activity events in order; at each decision point the agent
+  sees the last 5 minutes plus whatever its memory module recalls, and predicts
+  `need_help` (yes/no) and the user's intent.
+- **Sleep** — between days, the memory module consolidates under a fixed token budget.
+
+Only the memory module differs between conditions:
+
+| Condition | Memory |
+|-----------|--------|
+| A0 | none (zero-shot) |
+| A | Claude-native file memory (memory tool, `MEMORY.md` index) |
+| B | self-editing memory (add / update / delete + sleep rewrite) |
+| C | B + importance ranking (LLM, behavioral, urgency) for retrieval and forgetting |
+| R-* | recency, RAG, KG priors, Generative-Agents scoring, keep-everything |
+
+## Data
+
+Evaluated on [ProAgentBench](https://arxiv.org/abs/2602.04482) (17 users, ~28.5k events).
+The dataset is research-only; it is downloaded locally into `data/` and never committed.
+Do not download or use `volunteer_id_map.*`.
+
+```bash
+uv run python -m pab.download   # JSON event logs only, no screenshots
+```
+
+## Development
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check .
+```
