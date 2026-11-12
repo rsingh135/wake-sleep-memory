@@ -36,6 +36,23 @@ LLM-session onsets, negatives are matched non-LLM moments (same user, split, and
 app). The agent only ever sees events that started before the decision time. Each user's
 first 40% of active days are warm-up (memory only); the rest are scored.
 
+The raw data has no intent labels, so positives' real queries are mapped once to the
+benchmark's 14 intent categories, and every condition is scored against that file:
+
+```bash
+uv run python -m pab.label_intents   # needs Anthropic credentials
+```
+
+## Running a condition
+
+```bash
+uv run python -m harness.run --condition none --n 200 --name a0-pilot
+```
+
+Responses are cached in `runs/llm_cache.sqlite` (reruns are free) and every billed call is
+logged to `runs/cost.jsonl`. Timing metrics follow the benchmark (accuracy, precision,
+recall, F1, plus false-alarm rate); intent is scored on true positives only.
+
 ## Development
 
 ```bash

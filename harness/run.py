@@ -1,0 +1,54 @@
+"""Run one condition over the scored decision samples and print its report.
+
+Usage:
+    uv run python -m harness.run --condition none --n 200 --name a0-pilot
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from evaluation.report import format_report, summarize
+from harness.llm import default_llm
+from harness.runner import RunConfig, run_condition, write_records
+from memory.registry import CONDITIONS
+from pab.label_intents import read_labels
+from pab.loader import load_all
+from pab.samples import read_jsonl, subsample_eval
+
+
+def main(
+    condition: Annotated[str, typer.Option(help=f"One of: {', '.join(CONDITIONS)}")] = "none",
+    name: Annotated[str | None, typer.Option(help="Run name (default: condition).")] = None,
+    n: Annotated[int, typer.Option(help="Decisions to score; 0 means all.")] = 0,
+    samples: Annotated[Path, typer.Option()] = Path("data/samples/eval_subset.jsonl"),
+    labels: Annotated[Path, typer.Option()] = Path("data/samples/intent_labels.jsonl"),
+    data_dir: Annotated[Path, typer.Option()] = Path("data/raw"),
+    recall_budget: Annotated[int, typer.Option(help="Memory tokens per decision.")] = 2000,
+    store_budget: Annotated[int, typer.Option(help="Memory store tokens after sleep.")] = 8000,
+    workers: Annotated[int, typer.Option(help="Users replayed in parallel.")] = 8,
+) -> None:
+    if condition not in CONDITIONS:
+        raise typer.BadParameter(f"unknown condition {condition!r}")
+    chosen = read_jsonl(samples)
+    if n:
+        chosen = subsample_eval(chosen, n)
+    users = {s.user_id for s in chosen}
+    logs = {u: log for u, log in load_all(data_dir).items() if u in users}
+
+    llm = default_llm()
+    cfg = RunConfig(recall_budget=recall_budget, store_budget=store_budget)
+    factory = CONDITIONS[condition]
+    records = run_condition(logs, chosen, lambda u: factory(u, llm), llm, cfg, workers)
+
+    out = Path("runs") / (name or condition) / "decisions.jsonl"
+    write_records(records, out)
+    typer.echo(format_report(summarize(records, read_labels(labels))))
+    typer.echo(f"records -> {out}")
+
+
+if __name__ == "__main__":
+    typer.run(main)

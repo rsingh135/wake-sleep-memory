@@ -1,0 +1,39 @@
+from pathlib import Path
+
+import pytest
+
+from evaluation.report import format_report, summarize
+from harness.runner import RunConfig, replay_user
+from memory.base import NoMemory
+from pab.label_intents import label_samples
+from pab.loader import load_user
+from pab.samples import SampleConfig, build_user_samples
+from tests.fakes import FakeLLM
+
+
+def test_always_yes_agent_report(two_day_user: Path) -> None:
+    log = load_user(two_day_user)
+    samples = build_user_samples(log, SampleConfig())
+    records = replay_user(log, samples, NoMemory(), FakeLLM(), RunConfig())
+    labels = {s.sample_id: "Coding & Programming" for s in samples if s.need_help}
+    rep = summarize(records, labels)
+    assert rep.parse_failures == 0
+    assert rep.timing.accuracy == pytest.approx(0.5)
+    assert rep.timing.recall == 1.0
+    assert rep.intent.accuracy == 1.0 and rep.intent.n == len(labels)
+    assert "condition none" in format_report(rep)
+
+
+def test_parse_failures_are_counted_not_scored(two_day_user: Path) -> None:
+    log = load_user(two_day_user)
+    samples = build_user_samples(log, SampleConfig())
+    records = replay_user(log, samples, NoMemory(), FakeLLM("garbage"), RunConfig())
+    rep = summarize(records, {})
+    assert rep.parse_failures == len(samples) and rep.timing.n == 0
+
+
+def test_label_samples_only_positives(two_day_user: Path) -> None:
+    samples = build_user_samples(load_user(two_day_user), SampleConfig())
+    labels = label_samples(FakeLLM({"intent": "翻译"}), samples)
+    assert set(labels) == {s.sample_id for s in samples if s.need_help}
+    assert set(labels.values()) == {"Translation"}
