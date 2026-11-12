@@ -2,7 +2,9 @@
 
 Timing metrics follow ProAgentBench's definitions (accuracy, precision, recall, F1 on
 ``need_help``), plus the false-alarm rate, which matters for an agent that interrupts people.
-Implemented from the definitions, not copied from the benchmark's code.
+Intent is scored like the benchmark: only on true positives (the user needed help and the agent
+said so), as exact-match accuracy plus macro-averaged F1 over categories. Implemented from those
+definitions, not copied from the benchmark's code.
 """
 
 from __future__ import annotations
@@ -48,12 +50,47 @@ def binary_scores(y_true: Sequence[bool], y_pred: Sequence[bool]) -> BinaryScore
     )
 
 
+class IntentScores(BaseModel):
+    n: int
+    accuracy: float
+    macro_f1: float
+
+
 def intent_accuracy(true_intents: Sequence[str], pred_intents: Sequence[str]) -> float:
-    """Exact-match accuracy over intent categories (computed on positives only by callers)."""
+    """Exact-match accuracy over intent categories."""
     if len(true_intents) != len(pred_intents):
         raise ValueError("length mismatch")
     hits = sum(t == p for t, p in zip(true_intents, pred_intents, strict=True))
     return _div(hits, len(true_intents))
+
+
+def intent_scores(
+    y_true: Sequence[bool],
+    y_pred: Sequence[bool],
+    true_intents: Sequence[str | None],
+    pred_intents: Sequence[str | None],
+) -> IntentScores:
+    """Intent accuracy and macro F1 on true positives with both intents present."""
+    if not len(y_true) == len(y_pred) == len(true_intents) == len(pred_intents):
+        raise ValueError("length mismatch")
+    pairs = [
+        (ti, pi)
+        for t, p, ti, pi in zip(y_true, y_pred, true_intents, pred_intents, strict=True)
+        if t and p and ti and pi
+    ]
+    if not pairs:
+        return IntentScores(n=0, accuracy=0.0, macro_f1=0.0)
+    truth = [t for t, _ in pairs]
+    preds = [p for _, p in pairs]
+    f1s = []
+    for label in sorted(set(truth) | set(preds)):
+        tp = sum(t == label and p == label for t, p in pairs)
+        precision = _div(tp, sum(p == label for p in preds))
+        recall = _div(tp, sum(t == label for t in truth))
+        f1s.append(_div(2 * precision * recall, precision + recall))
+    return IntentScores(
+        n=len(pairs), accuracy=intent_accuracy(truth, preds), macro_f1=sum(f1s) / len(f1s)
+    )
 
 
 def bootstrap_diff_ci(

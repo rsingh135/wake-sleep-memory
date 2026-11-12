@@ -4,6 +4,7 @@ from evaluation.metrics import (
     binary_scores,
     bootstrap_diff_ci,
     intent_accuracy,
+    intent_scores,
     mcnemar_p,
 )
 
@@ -57,3 +58,15 @@ def test_bootstrap_ci_contains_true_diff() -> None:
 def test_length_mismatch_raises() -> None:
     with pytest.raises(ValueError):
         binary_scores([True], [True, False])
+
+
+def test_intent_scores_only_count_true_positives() -> None:
+    y_true = [True, True, True, False]
+    y_pred = [True, True, False, True]
+    true_i = ["Translation", "Coding & Programming", "Translation", None]
+    pred_i = ["Translation", "Translation", "Translation", "Translation"]
+    s = intent_scores(y_true, y_pred, true_i, pred_i)
+    assert s.n == 2  # the missed positive and the false alarm are excluded
+    assert s.accuracy == pytest.approx(0.5)
+    # Translation: P=1/2, R=1, F1=2/3; Coding: F1=0
+    assert s.macro_f1 == pytest.approx((2 / 3 + 0) / 2)
