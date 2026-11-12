@@ -1,0 +1,105 @@
+from pathlib import Path
+
+from harness.agent import build_prompt, parse_decision
+from harness.llm import AnthropicLLM, CostLog, ResponseCache
+from harness.runner import RunConfig, replay_user, run_condition
+from memory.base import DecisionContext, NoMemory, approx_tokens, truncate_lines
+from pab.loader import load_user
+from pab.samples import SampleConfig, build_user_samples
+from tests.fakes import FakeAnthropicClient, FakeLLM, SpyMemory
+
+
+def test_memory_never_sees_the_future(two_day_user: Path) -> None:
+    log = load_user(two_day_user)
+    samples = build_user_samples(log, SampleConfig())
+    memory = SpyMemory()
+    replay_user(log, samples, memory, FakeLLM(), RunConfig())
+    observed = []
+    recalls = 0
+    for kind, t in memory.calls:
+        if kind == "observe":
+            observed.append(t)
+        elif kind == "recall":
+            recalls += 1
+            assert observed and max(observed) < t
+    assert recalls == len(samples)
+    assert observed == sorted(observed)
+
+
+def test_sleep_runs_at_day_boundary(two_day_user: Path) -> None:
+    log = load_user(two_day_user)
+    samples = [s for s in build_user_samples(log, SampleConfig()) if s.split == "eval"]
+    memory = SpyMemory()
+    replay_user(log, samples, memory, FakeLLM(), RunConfig())
+    sleeps = [t for kind, t in memory.calls if kind == "sleep"]
+    assert len(sleeps) == 1 and sleeps[0].date() == log.events[-1].start.date()
+
+
+def test_positive_query_never_in_prompt(two_day_user: Path) -> None:
+    log = load_user(two_day_user)
+    samples = sorted(build_user_samples(log, SampleConfig()), key=lambda s: s.time)
+    llm = FakeLLM()
+    replay_user(log, samples, NoMemory(), llm, RunConfig())
+    assert len(llm.prompts) == len(samples)
+    for s, prompt in zip(samples, llm.prompts, strict=True):
+        if s.need_help:
+            assert s.query and s.query not in prompt
+
+
+def test_run_condition_covers_all_samples(two_day_user: Path) -> None:
+    log = load_user(two_day_user)
+    samples = build_user_samples(log, SampleConfig())
+    records = run_condition(
+        {log.user_id: log}, samples, lambda _: NoMemory(), FakeLLM(), RunConfig()
+    )
+    assert {r.sample_id for r in records} == {s.sample_id for s in samples}
+    assert all(r.decision.need_help is True for r in records)
+
+
+def test_parse_decision_handles_bad_output() -> None:
+    assert parse_decision("not json").need_help is None
+    assert parse_decision('{"need_help": "yes"}').need_help is None
+    d = parse_decision(
+        '{"need_help": false, "intent": "翻译", "predicted_query": "", "confidence": 0.2}'
+    )
+    assert d.need_help is False and d.intent == "Translation"
+
+
+def test_prompt_has_memory_section(two_day_user: Path) -> None:
+    log = load_user(two_day_user)
+    ctx = DecisionContext(user_id="p900", time=log.events[3].start, recent=log.events[:3])
+    prompt = build_prompt(ctx, "likes Python")
+    assert "likes Python" in prompt and "Window title" in prompt
+    assert "(nothing yet)" in build_prompt(ctx, "")
+
+
+def test_llm_cache_and_cost_log(tmp_path: Path) -> None:
+    client = FakeAnthropicClient()
+    cost = CostLog(tmp_path / "cost.jsonl")
+    llm = AnthropicLLM(ResponseCache(tmp_path / "c.sqlite"), cost, client=client)
+    kwargs = dict(model="claude-haiku-5-5", system="s", prompt="p", tag="t")
+    first = llm.complete(**kwargs)
+    second = llm.complete(**kwargs)
+    assert client.calls == 1 and not first.from_cache and second.from_cache
+    assert second.text == first.text
+    llm.complete(**{**kwargs, "prompt": "different"})
+    assert client.calls == 2
+    assert cost.total_usd() > 0
+    assert len(cost.path.read_text().splitlines()) == 2
+
+
+def test_truncated_responses_are_not_cached(tmp_path: Path) -> None:
+    client = FakeAnthropicClient(stop_reason="max_tokens")
+    llm = AnthropicLLM(
+        ResponseCache(tmp_path / "c.sqlite"), CostLog(tmp_path / "cost.jsonl"), client=client
+    )
+    llm.complete(model="claude-haiku-5-5", system="s", prompt="p")
+    llm.complete(model="claude-haiku-5-5", system="s", prompt="p")
+    assert client.calls == 2
+
+
+def test_budget_helpers() -> None:
+    assert approx_tokens("abcd" * 10) == 10
+    assert approx_tokens("你好") == 2
+    text = truncate_lines(["a" * 40] * 10, budget_tokens=25)
+    assert approx_tokens(text) <= 25 and text.count("\n") == 1
