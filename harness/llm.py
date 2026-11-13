@@ -183,7 +183,25 @@ class AnthropicLLM:
         return completion
 
 
+class MissingCredentialsError(RuntimeError):
+    pass
+
+
+def check_credentials() -> None:
+    """Fail before any work starts, instead of deep inside a worker thread."""
+    import os
+
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        return
+    if (Path.home() / ".config" / "anthropic").exists():
+        return  # an `ant auth login` profile the SDK will pick up
+    raise MissingCredentialsError(
+        "No Anthropic credentials: export ANTHROPIC_API_KEY=... (or run `ant auth login`)."
+    )
+
+
 def default_llm(run_dir: Path = Path("runs")) -> AnthropicLLM:
+    check_credentials()
     return AnthropicLLM(
         ResponseCache(run_dir / "llm_cache.sqlite"), CostLog(run_dir / "cost.jsonl")
     )
