@@ -35,6 +35,7 @@ from pydantic import BaseModel
 from pab.loader import Event, UserLog, load_all
 
 Split = Literal["warmup", "eval"]
+EvidenceKind = Literal["query", "conversation", "response", "window"]
 
 
 class SampleConfig(BaseModel):
@@ -52,6 +53,8 @@ class DecisionSample(BaseModel):
     target_event_id: str
     need_help: bool
     query: str | None = None
+    intent_evidence: str | None = None
+    intent_evidence_kind: EvidenceKind | None = None
     split: Split
     day_index: int
     context_app: str
@@ -85,6 +88,23 @@ def split_days(log: UserLog, warmup_frac: float) -> dict[str, tuple[Split, int]]
     return {d: ("warmup" if i < n_warm else "eval", i) for i, d in enumerate(days)}
 
 
+def intent_evidence(e: Event) -> tuple[str, EvidenceKind] | None:
+    """Best available text for labeling what the user wanted from an LLM event.
+
+    Many events lack ``user_queries`` but keep the full conversation or the responses; for
+    the rest, a chat window's title often names the conversation. Labels only, never shown.
+    """
+    if e.queries:
+        return e.queries[0], "query"
+    if e.conversation.strip():
+        return e.conversation, "conversation"
+    if e.responses:
+        return e.responses[0], "response"
+    if e.window.strip():
+        return e.window, "window"
+    return None
+
+
 def _context_app(history: list[Event]) -> str:
     return history[-1].application if history else ""
 
@@ -100,6 +120,7 @@ def build_user_samples(log: UserLog, cfg: SampleConfig) -> list[DecisionSample]:
         if not history:
             return None
         split, day_index = day_split[e.day]
+        evidence = intent_evidence(e) if positive else None
         return DecisionSample(
             sample_id=f"{e.event_id}:{'pos' if positive else 'neg'}",
             user_id=log.user_id,
@@ -107,6 +128,8 @@ def build_user_samples(log: UserLog, cfg: SampleConfig) -> list[DecisionSample]:
             target_event_id=e.event_id,
             need_help=positive,
             query=e.queries[0] if positive and e.queries else None,
+            intent_evidence=evidence[0] if evidence else None,
+            intent_evidence_kind=evidence[1] if evidence else None,
             split=split,
             day_index=day_index,
             context_app=_context_app(history),

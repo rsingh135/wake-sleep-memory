@@ -44,6 +44,7 @@ def test_positive_query_never_in_prompt(two_day_user: Path) -> None:
     for s, prompt in zip(samples, llm.prompts, strict=True):
         if s.need_help:
             assert s.query and s.query not in prompt
+            assert s.intent_evidence and s.intent_evidence not in prompt
 
 
 def test_run_condition_covers_all_samples(two_day_user: Path) -> None:

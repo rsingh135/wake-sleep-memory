@@ -44,6 +44,9 @@ class Event(BaseModel):
     detailed_description: str = ""
     screens: list[Screen] = Field(default_factory=list)
     queries: list[str] = Field(default_factory=list)
+    # Ground-truth only (used to label intent); never rendered to agents.
+    conversation: str = ""
+    responses: list[str] = Field(default_factory=list)
 
     @property
     def application(self) -> str:
@@ -123,6 +126,8 @@ def _parse_event(raw: dict) -> Event:
         detailed_description=raw.get("detailed_description") or "",
         screens=screens,
         queries=[q for q in conversation.get("user_queries") or [] if q],
+        conversation=conversation.get("full_conversation") or "",
+        responses=[r for r in conversation.get("llm_responses") or [] if r],
     )
 
 

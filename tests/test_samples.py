@@ -94,3 +94,23 @@ def test_negatives_never_directly_follow_llm_session(two_day_user: Path) -> None
         prev = log.events[index[s.target_event_id] - 1]
         if not s.need_help:
             assert not (prev.is_llm and s.time - prev.end <= CFG.onset_gap)
+
+
+def test_intent_evidence_falls_back_when_query_missing(tmp_path: Path) -> None:
+    events = [raw_event("p904", 1, BASE, 30), raw_event("p904", 2, BASE + timedelta(seconds=40))]
+    chat = raw_event(
+        "p904", 3, BASE + timedelta(seconds=80), 30, app="chat.exe", window="Fix my regex", llm=True
+    )
+    chat["conversation"] = {"user_queries": [], "full_conversation": "", "llm_responses": []}
+    log = load_user(write_user(tmp_path / "志愿者904.json", "p904", [*events, chat]))
+    (pos,) = [s for s in build_user_samples(log, CFG) if s.need_help]
+    assert pos.query is None
+    assert (pos.intent_evidence, pos.intent_evidence_kind) == ("Fix my regex", "window")
+
+
+def test_intent_evidence_prefers_query(two_day_user: Path) -> None:
+    for s in build_user_samples(load_user(two_day_user), CFG):
+        if s.need_help:
+            assert (s.intent_evidence, s.intent_evidence_kind) == ("how to x", "query")
+        else:
+            assert s.intent_evidence is None
