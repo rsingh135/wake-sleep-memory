@@ -53,6 +53,27 @@ Responses are cached in `runs/llm_cache.sqlite` (reruns are free) and every bill
 logged to `runs/cost.jsonl`. Timing metrics follow the benchmark (accuracy, precision,
 recall, F1, plus false-alarm rate); intent is scored on true positives only.
 
+Re-score a saved run without API calls: `uv run python -m evaluation.report runs/a0-pilot`.
+Pilot numbers so far are in [`docs/results.md`](docs/results.md).
+
+## Adding a memory condition
+
+1. Implement the `MemoryModule` protocol from `memory/base.py` (`observe`, `recall`,
+   `consolidate`) in a new file under `memory/` (or `memory/baselines/` for a baseline).
+   `recall` must stay within `budget_tokens` (use `approx_tokens`); `consolidate` must leave
+   the store within its budget.
+2. Make every LLM call through the `LLM` passed to your factory, never a raw client, so it is
+   cached and cost-logged. Use `SLEEP_MODEL` for consolidation unless there is a reason not to.
+3. Register a factory in `memory/registry.py`; it becomes `--condition <name>`.
+4. Add tests with `tests/fakes.py` (`FakeLLM`) — no network in tests.
+5. Run a pilot (`--n 200`) and add the aggregate numbers to `docs/results.md`.
+
+## Rules for this repo
+
+The repo will be public. Never commit dataset files, real queries, window titles or
+screenshots, excerpts in test fixtures, API keys or `.env`, or code copied from the paper's
+repository. Write aggregate numbers only.
+
 ## Development
 
 ```bash
