@@ -9,6 +9,7 @@ from evaluation.metrics import (
     intent_accuracy,
     intent_scores,
     mcnemar_p,
+    paired_bootstrap,
 )
 
 
@@ -119,3 +120,14 @@ def test_crossfit_threshold_never_sees_the_scored_group() -> None:
 def test_crossfit_single_group_uses_prior() -> None:
     res = crossfit_threshold_accuracy([False, True], [0.4, 0.6], ["u", "u"])
     assert res.thresholds == {"u": 0.5} and res.accuracy == 1.0
+
+
+def test_paired_bootstrap_brackets_point_and_skips_undefined() -> None:
+    xs = [1.0, 2.0, 3.0, 4.0]
+
+    def mean(idx):
+        return sum(xs[i] for i in idx) / len(idx)
+
+    point, lo, hi = paired_bootstrap(len(xs), mean, n_boot=200)
+    assert point == 2.5 and lo is not None and hi is not None and lo <= point <= hi
+    assert paired_bootstrap(3, lambda idx: None) == (None, None, None)

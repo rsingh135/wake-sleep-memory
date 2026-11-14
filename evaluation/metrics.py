@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import random
-from collections.abc import Hashable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 
 from pydantic import BaseModel
 
@@ -119,6 +119,36 @@ def bootstrap_diff_ci(
     lo = boots[int((alpha / 2) * n_boot)]
     hi = boots[min(n_boot - 1, int((1 - alpha / 2) * n_boot))]
     return sum(deltas) / n, lo, hi
+
+
+def paired_bootstrap(
+    n: int,
+    stat: Callable[[Sequence[int]], float | None],
+    *,
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> tuple[float | None, float | None, float | None]:
+    """Percentile bootstrap for any statistic of paired samples, e.g. a metric difference.
+
+    ``stat`` gets a list of sample indices (with repeats) and returns the statistic for that
+    resample, or ``None`` when it is undefined there (those resamples are skipped).
+    Returns ``(point, low, high)``.
+    """
+    if n <= 0:
+        raise ValueError("need at least one paired sample")
+    point = stat(range(n))
+    rng = random.Random(seed)
+    boots = sorted(
+        v
+        for v in (stat([rng.randrange(n) for _ in range(n)]) for _ in range(n_boot))
+        if v is not None
+    )
+    if point is None or not boots:
+        return point, None, None
+    lo = boots[int((alpha / 2) * len(boots))]
+    hi = boots[min(len(boots) - 1, int((1 - alpha / 2) * len(boots)))]
+    return point, lo, hi
 
 
 def mcnemar_p(correct_a: Sequence[bool], correct_b: Sequence[bool]) -> float:
