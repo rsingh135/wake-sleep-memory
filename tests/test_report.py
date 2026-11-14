@@ -33,6 +33,12 @@ def test_always_yes_agent_report(two_day_user: Path) -> None:
     assert rep.missing_confidence == 0
     assert "condition none" in format_report(rep)
 
+    strata = {s.sample_id: ("fresh" if s.need_help else "in-window") for s in samples}
+    by = summarize(records, labels, strata).by_stratum
+    assert by["fresh"].positives == by["fresh"].n == len(labels)
+    assert by["in-window"].positives == 0 and by["in-window"].false_alarm_rate == 1.0
+    assert "fresh" in format_report(summarize(records, labels, strata))
+
 
 def test_parse_failures_are_counted_not_scored(two_day_user: Path) -> None:
     log = load_user(two_day_user)

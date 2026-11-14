@@ -16,11 +16,18 @@ target event itself is never visible. :func:`visible_history` enforces this.
 
 Each user's days are split chronologically: the first ``warmup_frac`` of active days only build
 memory, and the remaining days are scored.
+
+Most positives come right after an earlier chatbot use that is still inside the agent's
+observation window: the user is bouncing between a task and the chatbot, which the agent can
+see without memory. Each sample therefore records the minutes since the user's last chatbot use,
+and is **fresh** when none is visible in the window. Fresh decisions are where memory has to
+earn its keep, so results are reported per stratum and the scored subset over-represents them.
 """
 
 from __future__ import annotations
 
 import bisect
+import itertools
 import math
 import random
 from collections import defaultdict
@@ -58,6 +65,17 @@ class DecisionSample(BaseModel):
     split: Split
     day_index: int
     context_app: str
+    minutes_since_llm: float | None = None  # None: no earlier chatbot use (or an old file)
+    fresh: bool | None = None  # no chatbot use in the observation window; None: unknown
+
+
+Stratum = Literal["fresh", "in-window", "unknown"]
+
+
+def stratum(s: DecisionSample) -> Stratum:
+    if s.fresh is None:
+        return "unknown"
+    return "fresh" if s.fresh else "in-window"
 
 
 def visible_history(events: Sequence[Event], t: datetime, window: timedelta) -> list[Event]:
@@ -114,12 +132,22 @@ def build_user_samples(log: UserLog, cfg: SampleConfig) -> list[DecisionSample]:
     rng = random.Random(f"{cfg.seed}:{log.user_id}")
     events = log.events
     day_split = split_days(log, cfg.warmup_frac)
+    llm_events = [e for e in events if e.is_llm]
+    llm_starts = [e.start for e in llm_events]
+    latest_end = list(itertools.accumulate((e.end for e in llm_events), max))
+
+    def minutes_since_llm(t: datetime) -> float | None:
+        i = bisect.bisect_left(llm_starts, t)  # chatbot events that started before t
+        if not i:
+            return None
+        return max(0.0, (t - latest_end[i - 1]).total_seconds() / 60)
 
     def make(e: Event, positive: bool) -> DecisionSample | None:
         history = visible_history(events, e.start, cfg.window)
         if not history:
             return None
         split, day_index = day_split[e.day]
+        since = minutes_since_llm(e.start)
         evidence = intent_evidence(e) if positive else None
         return DecisionSample(
             sample_id=f"{e.event_id}:{'pos' if positive else 'neg'}",
@@ -133,6 +161,8 @@ def build_user_samples(log: UserLog, cfg: SampleConfig) -> list[DecisionSample]:
             split=split,
             day_index=day_index,
             context_app=_context_app(history),
+            minutes_since_llm=since,
+            fresh=since is None or since > cfg.window.total_seconds() / 60,
         )
 
     positives = [s for e in llm_onsets(log, cfg.onset_gap) if (s := make(e, True))]
@@ -188,10 +218,22 @@ def build_samples(logs: dict[str, UserLog], cfg: SampleConfig) -> list[DecisionS
     return [s for log in logs.values() for s in build_user_samples(log, cfg)]
 
 
+def _take(rng: random.Random, cell: list[DecisionSample], k: int, fresh_share: float):
+    """``k`` samples from one cell, at least ``fresh_share`` of them fresh when available."""
+    fresh = [s for s in cell if s.fresh]
+    rest = [s for s in cell if not s.fresh]
+    n_fresh = min(len(fresh), max(math.ceil(k * fresh_share), k - len(rest)))
+    return rng.sample(fresh, n_fresh) + rng.sample(rest, k - n_fresh)
+
+
 def subsample_eval(
-    samples: list[DecisionSample], n_total: int, seed: int = 0
+    samples: list[DecisionSample], n_total: int, seed: int = 0, fresh_share: float = 0.5
 ) -> list[DecisionSample]:
-    """Scored subset with roughly equal samples per user and balanced labels within each user."""
+    """Scored subset: about equal samples per user, balanced labels within each user, and up to
+    ``fresh_share`` of each user's positives and negatives drawn from fresh decisions.
+
+    Fresh positives are scarce (about one in eight), so in practice every one is kept.
+    """
     rng = random.Random(seed)
     groups: dict[tuple[str, bool], list[DecisionSample]] = defaultdict(list)
     for s in samples:
@@ -206,7 +248,7 @@ def subsample_eval(
         cells = [groups.get((user, True), []), groups.get((user, False), [])]
         k = min(per_cell, *(len(c) for c in cells))
         for cell in cells:
-            chosen.extend(rng.sample(cell, k))
+            chosen.extend(_take(rng, cell, k, fresh_share))
     return sorted(chosen, key=lambda s: (s.user_id, s.time))
 
 
@@ -250,6 +292,10 @@ def main(
         typer.echo(f"  {user}: {len(mine)} samples ({pos} pos), {evals} in eval days")
     typer.echo(f"all: {len(samples)} -> {out}")
     typer.echo(f"eval subset: {len(subset)} -> {eval_out}")
+    for st in ("fresh", "in-window"):
+        mine = [s for s in subset if stratum(s) == st]
+        pos = sum(s.need_help for s in mine)
+        typer.echo(f"  {st}: {len(mine)} ({pos} pos, {len(mine) - pos} neg)")
 
 
 if __name__ == "__main__":

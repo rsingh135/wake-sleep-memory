@@ -26,6 +26,7 @@ from evaluation.metrics import (
 from harness.llm import DECISION_MODEL
 from harness.runner import DecisionRecord, read_records
 from pab.label_intents import IntentLabel, read_labels
+from pab.samples import read_jsonl, stratum
 
 
 def _label(labels: dict[str, IntentLabel], sample_id: str, source: str | None = None) -> str | None:
@@ -41,6 +42,14 @@ def score(r: DecisionRecord) -> float:
     return d.confidence if d.confidence is not None else float(bool(d.need_help))
 
 
+class StratumScores(BaseModel):
+    n: int
+    positives: int
+    accuracy: float
+    false_alarm_rate: float
+    auroc: float | None
+
+
 class RunReport(BaseModel):
     condition: str
     n: int
@@ -52,11 +61,38 @@ class RunReport(BaseModel):
     intent: IntentScores
     intent_query_only: IntentScores
     per_user_accuracy: dict[str, float]
+    by_stratum: dict[str, StratumScores] = {}
     mean_memory_tokens: float
     usd: float
 
 
-def summarize(records: Sequence[DecisionRecord], labels: dict[str, IntentLabel]) -> RunReport:
+def by_stratum(
+    records: Sequence[DecisionRecord], strata: dict[str, str]
+) -> dict[str, StratumScores]:
+    """Timing and ranking within each stratum (e.g. fresh vs in-window decisions)."""
+    groups: dict[str, list[DecisionRecord]] = defaultdict(list)
+    for r in records:
+        if r.decision.need_help is not None:
+            groups[strata.get(r.sample_id, "unknown")].append(r)
+    out = {}
+    for name, rs in sorted(groups.items()):
+        y = [r.need_help_true for r in rs]
+        t = binary_scores(y, [bool(r.decision.need_help) for r in rs])
+        out[name] = StratumScores(
+            n=len(rs),
+            positives=sum(y),
+            accuracy=t.accuracy,
+            false_alarm_rate=t.false_alarm_rate,
+            auroc=auroc(y, [score(r) for r in rs]),
+        )
+    return out
+
+
+def summarize(
+    records: Sequence[DecisionRecord],
+    labels: dict[str, IntentLabel],
+    strata: dict[str, str] | None = None,
+) -> RunReport:
     parsed = [r for r in records if r.decision.need_help is not None]
     pred_intents = [r.decision.intent for r in parsed]
     y_true = [r.need_help_true for r in parsed]
@@ -81,6 +117,7 @@ def summarize(records: Sequence[DecisionRecord], labels: dict[str, IntentLabel])
             y_true, y_pred, [_label(labels, r.sample_id, "query") for r in parsed], pred_intents
         ),
         per_user_accuracy={u: sum(v) / len(v) for u, v in sorted(by_user.items())},
+        by_stratum=by_stratum(records, strata) if strata else {},
         mean_memory_tokens=sum(r.memory_tokens for r in records) / max(1, len(records)),
         usd=sum(r.usage.cost_usd(DECISION_MODEL) for r in records if not r.from_cache),
     )
@@ -105,15 +142,30 @@ def format_report(rep: RunReport) -> str:
         f"  memory  {rep.mean_memory_tokens:.0f} tokens/decision   decision cost ${rep.usd:.4f}",
         "  per-user acc  " + "  ".join(f"{u} {a:.2f}" for u, a in rep.per_user_accuracy.items()),
     ]
+    for name, st in rep.by_stratum.items():
+        lines.append(
+            f"  {name:9s} n={st.n} ({st.positives} pos)  acc {st.accuracy:.3f}  "
+            f"false-alarm {st.false_alarm_rate:.3f}  AUROC {_fmt(st.auroc)}"
+        )
     return "\n".join(lines)
+
+
+def read_strata(samples: Path) -> dict[str, str]:
+    """sample_id -> stratum, from a samples file (empty if the file is missing)."""
+    if not samples.exists():
+        return {}
+    return {s.sample_id: stratum(s) for s in read_jsonl(samples)}
 
 
 def main(
     run_dir: Annotated[Path, typer.Argument(help="Run directory with decisions.jsonl.")],
     labels: Annotated[Path, typer.Option()] = Path("data/samples/intent_labels.jsonl"),
+    samples: Annotated[Path, typer.Option(help="For fresh / in-window strata.")] = Path(
+        "data/samples/all.jsonl"
+    ),
 ) -> None:
     records = read_records(run_dir / "decisions.jsonl")
-    typer.echo(format_report(summarize(records, read_labels(labels))))
+    typer.echo(format_report(summarize(records, read_labels(labels), read_strata(samples))))
 
 
 if __name__ == "__main__":

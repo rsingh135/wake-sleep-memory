@@ -56,6 +56,9 @@ recall, F1, plus false-alarm rate); intent is scored on true positives only.
 Re-score a saved run without API calls: `uv run python -m evaluation.report runs/a0-pilot`.
 Compare two runs on their shared decisions, with paired bootstrap intervals and McNemar:
 `uv run python -m evaluation.compare runs/a0-pilot runs/recency-pilot`.
+Both also report **fresh** decisions (no chatbot use in the agent's 5-minute window) separately
+from in-window ones: most positives are the user returning to a chat they can be seen using,
+and fresh decisions are where memory has to help.
 Pilot numbers so far are in [`docs/results.md`](docs/results.md).
 
 ## Adding a memory condition
