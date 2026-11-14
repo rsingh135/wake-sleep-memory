@@ -1,4 +1,4 @@
-"""Summarize a run: timing metrics, intent metrics, parse failures, per-user accuracy, cost.
+"""Summarize a run: timing, ranking (AUROC), intent, parse failures, per-user accuracy, cost.
 
 Re-score a finished run (e.g. after relabeling intents) without any API calls:
     uv run python -m evaluation.report runs/a0-pilot
@@ -14,7 +14,15 @@ from typing import Annotated
 import typer
 from pydantic import BaseModel
 
-from evaluation.metrics import BinaryScores, IntentScores, binary_scores, intent_scores
+from evaluation.metrics import (
+    BinaryScores,
+    IntentScores,
+    ThresholdScores,
+    auroc,
+    binary_scores,
+    crossfit_threshold_accuracy,
+    intent_scores,
+)
 from harness.llm import DECISION_MODEL
 from harness.runner import DecisionRecord, read_records
 from pab.label_intents import IntentLabel, read_labels
@@ -27,11 +35,20 @@ def _label(labels: dict[str, IntentLabel], sample_id: str, source: str | None = 
     return lab.intent
 
 
+def score(r: DecisionRecord) -> float:
+    """The agent's probability of need-help; its yes/no answer when confidence is missing."""
+    d = r.decision
+    return d.confidence if d.confidence is not None else float(bool(d.need_help))
+
+
 class RunReport(BaseModel):
     condition: str
     n: int
     parse_failures: int
     timing: BinaryScores
+    auroc: float | None
+    crossfit: ThresholdScores
+    missing_confidence: int
     intent: IntentScores
     intent_query_only: IntentScores
     per_user_accuracy: dict[str, float]
@@ -52,6 +69,11 @@ def summarize(records: Sequence[DecisionRecord], labels: dict[str, IntentLabel])
         n=len(records),
         parse_failures=len(records) - len(parsed),
         timing=binary_scores(y_true, y_pred),
+        auroc=auroc(y_true, [score(r) for r in parsed]),
+        crossfit=crossfit_threshold_accuracy(
+            y_true, [score(r) for r in parsed], [r.user_id for r in parsed]
+        ),
+        missing_confidence=sum(r.decision.confidence is None for r in parsed),
         intent=intent_scores(
             y_true, y_pred, [_label(labels, r.sample_id) for r in parsed], pred_intents
         ),
@@ -64,12 +86,19 @@ def summarize(records: Sequence[DecisionRecord], labels: dict[str, IntentLabel])
     )
 
 
+def _fmt(x: float | None) -> str:
+    return "n/a" if x is None else f"{x:.3f}"
+
+
 def format_report(rep: RunReport) -> str:
     t, i, q = rep.timing, rep.intent, rep.intent_query_only
     lines = [
         f"condition {rep.condition}: n={rep.n} (parse failures {rep.parse_failures})",
         f"  timing  acc {t.accuracy:.3f}  P {t.precision:.3f}  R {t.recall:.3f}  "
         f"F1 {t.f1:.3f}  false-alarm {t.false_alarm_rate:.3f}  said-yes {t.positive_rate:.3f}",
+        f"  ranking  AUROC {_fmt(rep.auroc)}  "
+        f"acc at leave-one-user-out threshold {rep.crossfit.accuracy:.3f}"
+        + (f"  (confidence missing on {rep.missing_confidence})" if rep.missing_confidence else ""),
         f"  intent  acc {i.accuracy:.3f}  macro-F1 {i.macro_f1:.3f}  (n={i.n} true positives)",
         f"  intent, typed-query labels only  acc {q.accuracy:.3f}  macro-F1 {q.macro_f1:.3f}"
         f"  (n={q.n})",

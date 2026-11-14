@@ -28,6 +28,9 @@ def test_always_yes_agent_report(two_day_user: Path) -> None:
     assert rep.timing.recall == 1.0
     assert rep.intent.accuracy == 1.0 and rep.intent.n == len(labels)
     assert rep.intent_query_only.n == len(labels)
+    # FakeLLM answers with one fixed confidence, so it cannot rank moments at all.
+    assert rep.auroc == pytest.approx(0.5)
+    assert rep.missing_confidence == 0
     assert "condition none" in format_report(rep)
 
 
