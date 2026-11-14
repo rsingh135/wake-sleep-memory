@@ -4,6 +4,9 @@ The prompt mirrors the benchmark's inputs (recent activity, current app/window/t
 one answer with need-help and intent) and adds one section for whatever the memory module
 recalls. Output is constrained to a JSON schema, so parse failures should be rare; they are
 recorded as ``None`` rather than guessed.
+
+Prompt variants exist to study over-triggering (#14). Whichever variant is chosen applies to
+every condition. ``v1`` is the original prompt, kept byte-identical so earlier runs stay cached.
 """
 
 from __future__ import annotations
@@ -40,6 +43,65 @@ OUTPUT_SCHEMA: dict[str, Any] = {
 }
 
 
+_CONFIDENCE_V1 = "- confidence: probability that need_help is true, from 0 to 1"
+_CONFIDENCE_CALIBRATED = (
+    "- confidence: probability that need_help is true, from 0 to 1. Use the whole range; "
+    "stay near 0.5 only when the evidence is genuinely balanced"
+)
+
+_SYSTEM_CALIBRATED = SYSTEM.replace(
+    " Use the recent",
+    " Most moments are ordinary work that does not lead to asking an AI: say yes only when "
+    "something specific in the activity, or in what you remember about this person, points "
+    "to it. Use the recent",
+)
+
+_EVIDENCE_SCHEMA: dict[str, Any] = {
+    **OUTPUT_SCHEMA,
+    "properties": {
+        "evidence": {"type": "string"},
+        **OUTPUT_SCHEMA["properties"],
+    },
+    "required": ["evidence", *OUTPUT_SCHEMA["required"]],
+}
+
+
+class PromptVariant(BaseModel):
+    system: str
+    schema_: dict[str, Any]
+    answer_lines: tuple[str, ...]
+
+
+_ANSWER_COMMON = (
+    "- need_help: will this person want AI assistance right now?",
+    "- intent: if so, the kind of help (one category); otherwise your best guess",
+    "- predicted_query: what they would likely ask, in their language",
+)
+
+VARIANTS: dict[str, PromptVariant] = {
+    "v1": PromptVariant(
+        system=SYSTEM, schema_=OUTPUT_SCHEMA, answer_lines=(*_ANSWER_COMMON, _CONFIDENCE_V1)
+    ),
+    # States the real-world base rate and asks for a spread-out confidence.
+    "calibrated": PromptVariant(
+        system=_SYSTEM_CALIBRATED,
+        schema_=OUTPUT_SCHEMA,
+        answer_lines=(*_ANSWER_COMMON, _CONFIDENCE_CALIBRATED),
+    ),
+    # As "calibrated", but the model first writes the signals for and against.
+    "evidence": PromptVariant(
+        system=_SYSTEM_CALIBRATED,
+        schema_=_EVIDENCE_SCHEMA,
+        answer_lines=(
+            "- evidence: the specific signals for and against, in one or two sentences, "
+            "written before deciding",
+            *_ANSWER_COMMON,
+            _CONFIDENCE_CALIBRATED,
+        ),
+    ),
+}
+
+
 class Decision(BaseModel):
     need_help: bool | None
     intent: str | None = None
@@ -73,17 +135,13 @@ def _current_block(ctx: DecisionContext) -> str:
     return "\n".join(lines)
 
 
-def build_prompt(ctx: DecisionContext, memory_text: str) -> str:
+def build_prompt(ctx: DecisionContext, memory_text: str, variant: str = "v1") -> str:
     return "\n\n".join(
         [
             f"## Recent activity (last 5 minutes, oldest first)\n{_recent_block(ctx.recent)}",
             f"## Current state\n{_current_block(ctx)}",
             "## What you remember about this person\n" + (memory_text or "(nothing yet)"),
-            "## Answer\n"
-            "- need_help: will this person want AI assistance right now?\n"
-            "- intent: if so, the kind of help (one category); otherwise your best guess\n"
-            "- predicted_query: what they would likely ask, in their language\n"
-            "- confidence: probability that need_help is true, from 0 to 1",
+            "## Answer\n" + "\n".join(VARIANTS[variant].answer_lines),
         ]
     )
 
@@ -112,12 +170,14 @@ def decide(
     *,
     model: str = DECISION_MODEL,
     effort: str = "low",
+    variant: str = "v1",
 ) -> DecisionResult:
+    v = VARIANTS[variant]
     completion = llm.complete(
         model=model,
-        system=SYSTEM,
-        prompt=build_prompt(ctx, memory_text),
-        schema=OUTPUT_SCHEMA,
+        system=v.system,
+        prompt=build_prompt(ctx, memory_text, variant),
+        schema=v.schema_,
         max_tokens=4096,
         effort=effort,
         tag="decide",

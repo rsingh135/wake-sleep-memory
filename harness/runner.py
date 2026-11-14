@@ -29,6 +29,7 @@ class RunConfig(BaseModel):
     recall_budget: int = 2000
     store_budget: int = 8000
     decision_effort: str = "low"
+    prompt_variant: str = "v1"
 
 
 class DecisionRecord(BaseModel):
@@ -74,7 +75,9 @@ def replay_user(
             recent=visible_history(events, s.time, cfg.window),
         )
         memory_text = memory.recall(ctx, cfg.recall_budget)
-        result = decide(llm, ctx, memory_text, effort=cfg.decision_effort)
+        result = decide(
+            llm, ctx, memory_text, effort=cfg.decision_effort, variant=cfg.prompt_variant
+        )
         records.append(
             DecisionRecord(
                 sample_id=s.sample_id,
