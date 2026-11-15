@@ -11,6 +11,10 @@ dependencies = [
     "huggingface-hub>=0.24",
 ]
 
+[project.optional-dependencies]
+# Multilingual embeddings for relevance (memory.relevance.EmbeddingRelevance), RAG, query similarity.
+embed = ["sentence-transformers>=3"]
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
 
