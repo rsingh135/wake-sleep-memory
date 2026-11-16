@@ -49,7 +49,8 @@ uv run python -m pab.label_intents   # needs Anthropic credentials
 uv run python -m harness.run --condition none --n 200 --name a0-pilot
 ```
 
-Responses are cached in `runs/llm_cache.sqlite` (reruns are free) and every billed call is
+The decision prompt defaults to `evidence` (chosen in `docs/results.md`, 2026-11-16);
+`--prompt-variant v1` reproduces the earlier pilots. Responses are cached in `runs/llm_cache.sqlite` (reruns are free) and every billed call is
 logged to `runs/cost.jsonl`. Timing metrics follow the benchmark (accuracy, precision,
 recall, F1, plus false-alarm rate); intent is scored on true positives only.
 
