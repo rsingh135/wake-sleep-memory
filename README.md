@@ -54,6 +54,8 @@ logged to `runs/cost.jsonl`. Timing metrics follow the benchmark (accuracy, prec
 recall, F1, plus false-alarm rate); intent is scored on true positives only.
 
 Re-score a saved run without API calls: `uv run python -m evaluation.report runs/a0-pilot`.
+Compare two runs on their shared decisions, with paired bootstrap intervals and McNemar:
+`uv run python -m evaluation.compare runs/a0-pilot runs/recency-pilot`.
 Pilot numbers so far are in [`docs/results.md`](docs/results.md).
 
 ## Adding a memory condition

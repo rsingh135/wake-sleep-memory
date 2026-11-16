@@ -25,8 +25,10 @@ Takeaways:
 
 - A0 (60.2%) lands in the paper's zero-shot range (53.7% average, 64.4% best), so the
   sample builder and prompt are sane.
-- At n=196 the accuracy 95% interval is about ±7 points; none of the differences are
-  significant.
+- At n=196 the accuracy 95% interval is about ±7 points. Paired comparison vs A0
+  (`evaluation.compare`): accuracy, F1, AUROC and threshold-refit accuracy differences all
+  have CIs spanning zero; the only significant change is the false-alarm rate, up 13 points
+  for `recency` (CI +2 to +24) and 14 for `full` (CI +5 to +23).
 - Memory raises the yes-rate (0.70 to 0.83): recalled history is full of past chatbot use,
   which biases the agent toward "needs help". Ranking quality (AUROC) moves slightly up.
   We need threshold-free and calibrated metrics to separate information from bias.
