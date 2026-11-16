@@ -3,10 +3,12 @@ from pathlib import Path
 
 from pab.loader import load_user
 from pab.samples import (
+    DecisionSample,
     SampleConfig,
     build_user_samples,
     llm_onsets,
     split_days,
+    stratum,
     subsample_eval,
     visible_history,
 )
@@ -114,3 +116,61 @@ def test_intent_evidence_prefers_query(two_day_user: Path) -> None:
             assert (s.intent_evidence, s.intent_evidence_kind) == ("how to x", "query")
         else:
             assert s.intent_evidence is None
+
+
+def test_minutes_since_llm_and_freshness(tmp_path: Path) -> None:
+    def at(minutes: float):
+        return BASE + timedelta(minutes=minutes)
+
+    events = [
+        raw_event("p905", 1, at(0), 60),
+        raw_event("p905", 2, at(2), 60, app="chat.exe", llm=True),  # ends at 3
+        raw_event("p905", 3, at(5), 60),  # right after the chat: never a negative
+        raw_event("p905", 4, at(7), 60),  # 4 min after the chat: in-window negative
+        raw_event("p905", 5, at(9), 60, app="chat.exe", llm=True),  # 6 min after: fresh
+        raw_event("p905", 6, at(16), 60),  # 6 min after the second chat: fresh
+        raw_event("p905", 7, at(20), 60),  # 10 min after: fresh
+    ]
+    log = load_user(write_user(tmp_path / "志愿者905.json", "p905", events))
+    got = {
+        s.target_event_id.rsplit("_", 1)[1]: (s.need_help, s.minutes_since_llm, s.fresh)
+        for s in build_user_samples(log, CFG)
+    }
+    expected = {
+        "2": (True, None, True),
+        "4": (False, 4.0, False),
+        "5": (True, 6.0, True),
+        "6": (False, 6.0, True),
+        "7": (False, 10.0, True),
+    }
+    # Both positives; negatives are a matched draw from the eligible ones.
+    assert {k for k, v in got.items() if v[0]} == {"2", "5"}
+    assert len(got) == 4 and all(expected[k] == v for k, v in got.items())
+
+
+def _sample(i: int, need_help: bool, fresh: bool) -> DecisionSample:
+    return DecisionSample(
+        sample_id=f"s{i}",
+        user_id="u",
+        time=BASE + timedelta(minutes=i),
+        target_event_id=f"e{i}",
+        need_help=need_help,
+        split="eval",
+        day_index=0,
+        context_app="a",
+        fresh=fresh,
+    )
+
+
+def test_subsample_keeps_scarce_fresh_samples() -> None:
+    # 2 fresh of 20 positives; 10 fresh of 20 negatives.
+    pos = [_sample(i, True, i < 2) for i in range(20)]
+    neg = [_sample(100 + i, False, i < 10) for i in range(20)]
+    subset = subsample_eval(pos + neg, n_total=10, fresh_share=0.5)
+    chosen_pos = [s for s in subset if s.need_help]
+    chosen_neg = [s for s in subset if not s.need_help]
+    assert len(chosen_pos) == len(chosen_neg) == 5
+    assert sum(bool(s.fresh) for s in chosen_pos) == 2  # every fresh positive
+    assert sum(bool(s.fresh) for s in chosen_neg) == 3  # ceil(5 * 0.5)
+    assert stratum(chosen_pos[0]) in ("fresh", "in-window")
+    assert stratum(_sample(0, True, True).model_copy(update={"fresh": None})) == "unknown"
