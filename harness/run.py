@@ -11,7 +11,7 @@ from typing import Annotated
 
 import typer
 
-from evaluation.report import format_report, summarize
+from evaluation.report import format_report, read_strata, summarize
 from harness.llm import default_llm
 from harness.runner import RunConfig, run_condition, write_records
 from memory.registry import CONDITIONS
@@ -46,7 +46,7 @@ def main(
 
     out = Path("runs") / (name or condition) / "decisions.jsonl"
     write_records(records, out)
-    typer.echo(format_report(summarize(records, read_labels(labels))))
+    typer.echo(format_report(summarize(records, read_labels(labels), read_strata(samples))))
     typer.echo(f"records -> {out}")
 
 

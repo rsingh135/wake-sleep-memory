@@ -25,7 +25,7 @@ from evaluation.metrics import (
     mcnemar_p,
     paired_bootstrap,
 )
-from evaluation.report import score
+from evaluation.report import read_strata, score
 from harness.runner import DecisionRecord, read_records
 from pab.label_intents import IntentLabel, read_labels
 
@@ -197,7 +197,7 @@ def _f(x: float | None, signed: bool = False) -> str:
     return f"{x:+.3f}" if signed else f"{x:.3f}"
 
 
-def format_comparison(c: Comparison) -> str:
+def format_comparison(c: Comparison, per_user: bool = True) -> str:
     lines = [
         f"{c.name_b} vs {c.name_a}: n={c.n} shared decisions"
         + (f" (only in A: {c.only_a}, only in B: {c.only_b})" if c.only_a or c.only_b else ""),
@@ -207,6 +207,8 @@ def format_comparison(c: Comparison) -> str:
         ci = f"[{_f(m.low, True)}, {_f(m.high, True)}]"
         lines.append(f"  {m.name:32s} {_f(m.a):>7s} {_f(m.b):>7s} {_f(m.diff, True):>7s}  {ci}")
     lines.append(f"  McNemar p (accuracy) {c.mcnemar_p:.3f}")
+    if not per_user:
+        return "\n".join(lines)
     lines.append("  per-user acc (n, A, B, B-A):")
     for u, (k, acc_a, acc_b) in c.per_user.items():
         lines.append(f"    {u}  {k:4d}  {acc_a:.2f}  {acc_b:.2f}  {acc_b - acc_a:+.2f}")
@@ -217,19 +219,27 @@ def main(
     run_a: Annotated[Path, typer.Argument(help="Baseline run directory.")],
     run_b: Annotated[Path, typer.Argument(help="Run directory to compare against it.")],
     labels: Annotated[Path, typer.Option()] = Path("data/samples/intent_labels.jsonl"),
+    samples: Annotated[Path, typer.Option(help="For fresh / in-window strata.")] = Path(
+        "data/samples/all.jsonl"
+    ),
     n_boot: Annotated[int, typer.Option(help="Bootstrap resamples.")] = 1000,
     seed: Annotated[int, typer.Option()] = 0,
 ) -> None:
-    c = compare(
-        read_records(run_a / "decisions.jsonl"),
-        read_records(run_b / "decisions.jsonl"),
-        read_labels(labels),
-        n_boot=n_boot,
-        seed=seed,
-        name_a=run_a.name,
-        name_b=run_b.name,
-    )
+    a = read_records(run_a / "decisions.jsonl")
+    b = read_records(run_b / "decisions.jsonl")
+    lab = read_labels(labels)
+    c = compare(a, b, lab, n_boot=n_boot, seed=seed, name_a=run_a.name, name_b=run_b.name)
     typer.echo(format_comparison(c))
+    strata = read_strata(samples)
+    for name in sorted(set(strata.values()) - {"unknown"}):
+        sa = [r for r in a if strata.get(r.sample_id) == name]
+        sb = [r for r in b if strata.get(r.sample_id) == name]
+        try:
+            sc = compare(sa, sb, lab, n_boot=n_boot, seed=seed, name_a=c.name_a, name_b=c.name_b)
+        except ValueError:
+            continue
+        typer.echo(f"\n[{name} decisions]")
+        typer.echo(format_comparison(sc, per_user=False))
 
 
 if __name__ == "__main__":

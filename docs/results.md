@@ -3,6 +3,29 @@
 Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they contain
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
+## 2026-11-14: where does history carry signal?
+
+Offline analysis on the 1,586-decision eval subset (no API calls).
+
+- **Most decisions are not about memory.** 72% of decisions come within 5 minutes of an
+  earlier chatbot use (61% of those are positives): the user is bouncing between a task and
+  the chatbot, which the agent sees in its 5-minute window.
+- **Simple timing habits carry almost nothing beyond the window.** On the 447 decisions with
+  no chatbot use in the last 5 minutes (23% positive), single-feature AUROC: minutes since
+  last chatbot use 0.52, chatbot uses so far today 0.57, share of days with chatbot use 0.54,
+  hour-of-day rate from earlier days 0.51. An earlier hour-of-day result (0.62-0.68) came from
+  same-day clustering, not a schedule.
+- So memory can only help through **task content** (what the person is doing and what help
+  that usually leads to), which is what B and C should store.
+- Pilot, fresh decisions only (n=56, 9 positive, too small to conclude): AUROC A0 0.566,
+  `recency` 0.677, `full` 0.566.
+
+Changes: every sample records `minutes_since_llm` and `fresh` (no chatbot use visible in the
+window); report and compare print per-stratum results; the scored subset now keeps every
+fresh positive (231) and draws half of each user's negatives from fresh moments. The new
+subset is 1,586 decisions: fresh 647 (231 pos), in-window 939 (562 pos). The pilots below
+used the old subset and must be rerun on the new one.
+
 ## 2026-11-13 — pilot, n=196 scored decisions
 
 Setup: decision model `claude-haiku-5-5` (effort low), recall budget 2,000 tokens, store
