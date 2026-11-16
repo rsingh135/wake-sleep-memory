@@ -11,15 +11,15 @@ negatives. Intent labels from `pab.label_intents` (793 positives, by evidence: w
 title 345, typed query 225, conversation 155, assistant reply 68; 246 labeled
 Uncategorized).
 
-| Condition | Acc | P | R | F1 | False alarm | Said yes | AUROC | Intent acc (n) | Intent acc, query labels (n) | Memory tok/decision | Cost |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| `none` (A0) | 0.602 | 0.572 | 0.806 | 0.669 | 0.602 | 0.704 | 0.678 | 0.253 (79) | 0.258 (31) | 0 | $0.05 |
-| `recency` | 0.592 | 0.556 | 0.918 | 0.692 | 0.735 | 0.827 | 0.702 | 0.289 (90) | 0.353 (34) | 1,908 | $0.12 |
-| `full` | 0.582 | 0.549 | 0.908 | 0.685 | 0.745 | 0.827 | 0.694 | 0.225 (89) | 0.235 (34) | 69,292 | $2.67 |
+| Condition | Acc | P | R | F1 | False alarm | Said yes | AUROC | Acc, LOUO threshold | Intent acc (n) | Intent acc, query labels (n) | Memory tok/decision | Cost |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `none` (A0) | 0.602 | 0.572 | 0.806 | 0.669 | 0.602 | 0.704 | 0.678 | 0.663 | 0.253 (79) | 0.258 (31) | 0 | $0.05 |
+| `recency` | 0.592 | 0.556 | 0.918 | 0.692 | 0.735 | 0.827 | 0.702 | 0.658 | 0.289 (90) | 0.353 (34) | 1,908 | $0.12 |
+| `full` | 0.582 | 0.549 | 0.908 | 0.685 | 0.745 | 0.827 | 0.694 | 0.668 | 0.225 (89) | 0.235 (34) | 69,292 | $2.67 |
 
-AUROC is computed from the model's `confidence` field. Best single confidence threshold
-gives about 0.66 accuracy for all three conditions, but that threshold was picked on the
-same data, so it is optimistic.
+AUROC is computed from the model's `confidence` field. "Acc, LOUO threshold" is accuracy
+when each user's yes/no cut on confidence is fit on the other users' decisions
+(leave-one-user-out), so it removes yes-bias without peeking: about 0.66 for all three.
 
 Takeaways:
 
