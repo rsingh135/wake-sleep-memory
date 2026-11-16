@@ -34,7 +34,7 @@ def main(
     workers: Annotated[int, typer.Option(help="Users replayed in parallel.")] = 8,
     prompt_variant: Annotated[
         str, typer.Option(help=f"Decision prompt: {', '.join(VARIANTS)}.")
-    ] = "v1",
+    ] = "evidence",
 ) -> None:
     if condition not in CONDITIONS:
         raise typer.BadParameter(f"unknown condition {condition!r}")

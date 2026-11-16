@@ -29,7 +29,7 @@ class RunConfig(BaseModel):
     recall_budget: int = 2000
     store_budget: int = 8000
     decision_effort: str = "low"
-    prompt_variant: str = "v1"
+    prompt_variant: str = "evidence"
 
 
 class DecisionRecord(BaseModel):
