@@ -1,0 +1,63 @@
+"""How relevant each memory text is to the current moment.
+
+``LexicalRelevance`` needs no model: cosine similarity over character bigrams, which works for
+Chinese (no word boundaries) and English alike. It is the default and what tests use.
+``EmbeddingRelevance`` uses a multilingual sentence-transformers model when the optional
+``embed`` extra is installed; RAG (#9) and query similarity (#3) can share it.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from collections.abc import Sequence
+from functools import lru_cache
+from typing import Protocol
+
+
+class Relevance(Protocol):
+    def scores(self, query: str, texts: Sequence[str]) -> list[float]:
+        """Similarity of each text to ``query``, in [0, 1]."""
+
+
+def _bigrams(text: str) -> Counter[str]:
+    s = "".join(ch.lower() for ch in text if ch.isalnum())
+    return Counter(s[i : i + 2] for i in range(len(s) - 1)) if len(s) > 1 else Counter(s)
+
+
+def _cosine(a: Counter[str], b: Counter[str]) -> float:
+    if not a or not b:
+        return 0.0
+    dot = sum(v * b[k] for k, v in a.items() if k in b)
+    return dot / math.sqrt(sum(v * v for v in a.values()) * sum(v * v for v in b.values()))
+
+
+class LexicalRelevance:
+    def scores(self, query: str, texts: Sequence[str]) -> list[float]:
+        q = _bigrams(query)
+        return [_cosine(q, _bigrams(t)) for t in texts]
+
+
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+
+class EmbeddingRelevance:
+    """Cosine similarity of multilingual sentence embeddings, clipped to [0, 1]."""
+
+    def __init__(self, model_name: str = DEFAULT_EMBEDDING_MODEL) -> None:
+        self.model_name = model_name
+
+    def scores(self, query: str, texts: Sequence[str]) -> list[float]:
+        if not texts:
+            return []
+        model = _load(self.model_name)
+        vecs = model.encode([query, *texts], normalize_embeddings=True)
+        q, rest = vecs[0], vecs[1:]
+        return [max(0.0, float(v @ q)) for v in rest]
+
+
+@lru_cache(maxsize=2)
+def _load(name: str):  # pragma: no cover - needs the optional model download
+    from sentence_transformers import SentenceTransformer
+
+    return SentenceTransformer(name)
