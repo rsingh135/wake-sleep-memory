@@ -1,6 +1,7 @@
+import json
 from pathlib import Path
 
-from harness.agent import build_prompt, parse_decision
+from harness.agent import SYSTEM, VARIANTS, build_prompt, decide, parse_decision
 from harness.llm import AnthropicLLM, CostLog, ResponseCache
 from harness.runner import RunConfig, replay_user, run_condition
 from memory.base import DecisionContext, NoMemory, approx_tokens, truncate_lines
@@ -104,3 +105,27 @@ def test_budget_helpers() -> None:
     assert approx_tokens("你好") == 2
     text = truncate_lines(["a" * 40] * 10, budget_tokens=25)
     assert approx_tokens(text) <= 25 and text.count("\n") == 1
+
+
+def test_v1_prompt_is_frozen() -> None:
+    """Changing v1 would silently invalidate every cached run; add a new variant instead."""
+    v1 = VARIANTS["v1"]
+    assert v1.system == SYSTEM
+    assert v1.answer_lines[-1] == "- confidence: probability that need_help is true, from 0 to 1"
+    assert list(v1.schema_["properties"]) == [
+        "need_help",
+        "intent",
+        "predicted_query",
+        "confidence",
+    ]
+
+
+def test_decide_uses_the_chosen_variant(two_day_user: Path) -> None:
+    log = load_user(two_day_user)
+    ctx = DecisionContext(user_id="p900", time=log.events[3].start, recent=log.events[:3])
+    llm = FakeLLM({**json.loads(FakeLLM().reply), "evidence": "typing a long report"})
+    result = decide(llm, ctx, "", variant="evidence")
+    assert "Most moments are ordinary work" in llm.systems[-1]
+    assert list(llm.schemas[-1]["properties"])[0] == "evidence"
+    assert "- evidence:" in llm.prompts[-1]
+    assert result.decision.need_help is True

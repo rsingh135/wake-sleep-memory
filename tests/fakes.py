@@ -25,9 +25,15 @@ class FakeLLM:
         reply = default if reply is None else reply
         self.reply = reply if isinstance(reply, str) else json.dumps(reply)
         self.prompts: list[str] = []
+        self.systems: list[str] = []
+        self.schemas: list[dict[str, Any] | None] = []
 
-    def complete(self, *, model: str, system: str, prompt: str, **_: Any) -> Completion:
+    def complete(
+        self, *, model: str, system: str, prompt: str, schema: Any = None, **_: Any
+    ) -> Completion:
         self.prompts.append(prompt)
+        self.systems.append(system)
+        self.schemas.append(schema)
         return Completion(text=self.reply, model=model, usage=Usage(input_tokens=10))
 
 

@@ -6,12 +6,14 @@ Usage:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from evaluation.report import format_report, read_strata, summarize
+from harness.agent import VARIANTS
 from harness.llm import default_llm
 from harness.runner import RunConfig, run_condition, write_records
 from memory.registry import CONDITIONS
@@ -30,9 +32,14 @@ def main(
     recall_budget: Annotated[int, typer.Option(help="Memory tokens per decision.")] = 2000,
     store_budget: Annotated[int, typer.Option(help="Memory store tokens after sleep.")] = 8000,
     workers: Annotated[int, typer.Option(help="Users replayed in parallel.")] = 8,
+    prompt_variant: Annotated[
+        str, typer.Option(help=f"Decision prompt: {', '.join(VARIANTS)}.")
+    ] = "v1",
 ) -> None:
     if condition not in CONDITIONS:
         raise typer.BadParameter(f"unknown condition {condition!r}")
+    if prompt_variant not in VARIANTS:
+        raise typer.BadParameter(f"unknown prompt variant {prompt_variant!r}")
     chosen = read_jsonl(samples)
     if n:
         chosen = subsample_eval(chosen, n)
@@ -40,12 +47,25 @@ def main(
     logs = {u: log for u, log in load_all(data_dir).items() if u in users}
 
     llm = default_llm()
-    cfg = RunConfig(recall_budget=recall_budget, store_budget=store_budget)
+    cfg = RunConfig(
+        recall_budget=recall_budget, store_budget=store_budget, prompt_variant=prompt_variant
+    )
     factory = CONDITIONS[condition]
     records = run_condition(logs, chosen, lambda u: factory(u, llm), llm, cfg, workers)
 
     out = Path("runs") / (name or condition) / "decisions.jsonl"
     write_records(records, out)
+    (out.parent / "config.json").write_text(
+        json.dumps(
+            {
+                "condition": condition,
+                "n": n,
+                "samples": str(samples),
+                **cfg.model_dump(mode="json"),
+            },
+            indent=2,
+        )
+    )
     typer.echo(format_report(summarize(records, read_labels(labels), read_strata(samples))))
     typer.echo(f"records -> {out}")
 
