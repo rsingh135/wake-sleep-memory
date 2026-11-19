@@ -6,12 +6,15 @@
   activity by up to one batch: events still in the buffer are not yet remembered.
 * **Sleep** (``consolidate``): buffered events are processed first, then ``SLEEP_MODEL``
   rewrites the whole store (merge, generalize, fix contradictions) to fit the budget; items
-  changed since the last sleep are marked so newer evidence wins. If the rewrite is still
-  too long, or unusable, later items are dropped until the store fits. Sleep is skipped when
-  nothing changed and the store already fits.
-* **Recall**: memories ranked by IDF-weighted word overlap with the current app, window and
-  summaries, as short ``- habit`` lines within the budget.
+  changed since the last sleep are marked so newer evidence wins. Each rewritten memory names
+  the items it came from, so their evidence carries over (a memory kept word for word stays
+  the same item). If the rewrite is still too long, or unusable, later items are dropped until
+  the store fits. Sleep is skipped when nothing changed and the store already fits.
+* **Recall**: memories ranked by relevance to the current app, window and summaries (the same
+  scorer C uses), as short ``- habit`` lines within the budget.
 * Unusable or cut-off LLM replies are counted in ``failures``.
+* Memories are the shared :class:`memory.items.MemoryItem`, stamped with event times, so C can
+  add importance scoring and forgetting on top of this store.
 
 Memories are task-to-help habits, not timing statistics or raw events: the pilots showed raw
 history mostly raises false alarms, and timing habits barely predict fresh decisions (#6).
@@ -20,17 +23,15 @@ history mostly raises false alarms, and timing habits barely predict fresh decis
 from __future__ import annotations
 
 import json
-import math
-import re
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
-
 from harness.llm import DECISION_MODEL, LLM, SLEEP_MODEL, Completion
-from memory.base import DecisionContext, approx_tokens, truncate_lines
+from memory.base import DecisionContext, truncate_lines
+from memory.items import MemoryItem, store_tokens
+from memory.relevance import LexicalRelevance, Relevance
 from pab.loader import Event
 
 # Wake extraction runs every batch (hundreds of calls per run), so it uses the cheap model;
@@ -58,7 +59,7 @@ EXTRACT_SCHEMA: dict[str, Any] = {
                 "type": "object",
                 "properties": {
                     "op": {"type": "string", "enum": ["ADD", "UPDATE", "DELETE"]},
-                    "id": {"type": "integer"},
+                    "id": {"type": "string"},
                     "text": {"type": "string"},
                 },
                 "required": ["op", "id", "text"],
@@ -72,35 +73,23 @@ EXTRACT_SCHEMA: dict[str, Any] = {
 
 SLEEP_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {"memories": {"type": "array", "items": {"type": "string"}}},
+    "properties": {
+        "memories": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "from": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["text", "from"],
+                "additionalProperties": False,
+            },
+        }
+    },
     "required": ["memories"],
     "additionalProperties": False,
 }
-
-
-class MemoryItem(BaseModel):
-    id: int
-    text: str
-    new: bool = True  # added or changed since the last sleep
-
-
-def _cost(text: str) -> int:
-    return approx_tokens(text) + 1
-
-
-_LATIN = re.compile(r"[a-z][a-z0-9]+")
-_CJK_RUN = re.compile(r"[㐀-鿿]+")
-
-
-def _terms(text: str) -> set[str]:
-    """Latin words plus CJK character bigrams (Chinese has no spaces between words)."""
-    terms = set(_LATIN.findall(text.lower()))
-    for run in _CJK_RUN.findall(text):
-        if len(run) == 1:
-            terms.add(run)
-        else:
-            terms.update(run[i : i + 2] for i in range(len(run) - 1))
-    return terms
 
 
 def _finished(completion: Completion) -> bool:
@@ -115,8 +104,15 @@ def _lines(events: Sequence[Event]) -> str:
 class SelfEditMemory:
     name = "selfedit"
 
-    def __init__(self, llm: LLM, batch_size: int = 50, context_events: int = 5) -> None:
+    def __init__(
+        self,
+        llm: LLM,
+        batch_size: int = 50,
+        context_events: int = 5,
+        relevance: Relevance | None = None,
+    ) -> None:
         self._llm = llm
+        self._relevance = relevance or LexicalRelevance()
         self._batch_size = batch_size
         self._context_events = context_events
         self._buffer: list[Event] = []
@@ -124,12 +120,13 @@ class SelfEditMemory:
         self.items: list[MemoryItem] = []
         self._next_id = 1
         self._changed = False  # any operation applied since the last sleep
+        self._edited: set[str] = set()  # ids added or changed since the last sleep
         # Unusable or cut-off LLM replies, by step, so pilots can report them.
         self.failures: Counter[str] = Counter()
 
     @property
     def store_tokens(self) -> int:
-        return sum(_cost(item.text) for item in self.items)
+        return store_tokens(self.items)
 
     # --- wake ---------------------------------------------------------------------------
 
@@ -148,7 +145,7 @@ class SelfEditMemory:
                 "## Earlier activity (already processed; context only)\n" + _lines(self._context),
                 "## New activity (oldest first)\n" + _lines(batch),
                 "## Task\n"
-                "Update the memory from the new activity. ADD a new habit (id 0); UPDATE an "
+                "Update the memory from the new activity. ADD a new habit (empty id); UPDATE an "
                 "existing memory's text (by id) when new evidence refines or contradicts it; "
                 "DELETE a memory (by id, empty text) that is now clearly wrong. Return an empty "
                 "list if the new activity teaches nothing new.",
@@ -163,13 +160,17 @@ class SelfEditMemory:
             effort="low",
             tag="selfedit_extract",
         )
-        if not (_finished(completion) and self._apply(completion.text)):
+        if not (_finished(completion) and self._apply(completion.text, at=batch[-1].start)):
             self.failures["extract"] += 1
         k = self._context_events
         self._context = (self._context + batch)[-k:] if k else []
 
-    def _apply(self, text: str) -> bool:
-        """Apply the reply's operations; False if the reply is unusable."""
+    def _new_id(self) -> str:
+        self._next_id += 1
+        return f"m{self._next_id - 1}"
+
+    def _apply(self, text: str, at: datetime) -> bool:
+        """Apply the reply's operations as evidence seen at ``at``; False if unusable."""
         try:
             operations = json.loads(text).get("operations")
         except (json.JSONDecodeError, AttributeError):
@@ -182,12 +183,20 @@ class SelfEditMemory:
                 continue
             kind, item_id, body = op.get("op"), op.get("id"), str(op.get("text") or "").strip()
             if kind == "ADD" and body:
-                self.items.append(MemoryItem(id=self._next_id, text=body))
-                by_id[self._next_id] = self.items[-1]
-                self._next_id += 1
+                item = MemoryItem(
+                    id=self._new_id(),
+                    text=body,
+                    created=at,
+                    last_supported=at,
+                    days=[f"{at:%Y-%m-%d}"],
+                )
+                self.items.append(item)
+                by_id[item.id] = item
+                self._edited.add(item.id)
             elif kind == "UPDATE" and body and item_id in by_id:
                 by_id[item_id].text = body
-                by_id[item_id].new = True
+                by_id[item_id].reinforce(at)
+                self._edited.add(item_id)
             elif kind == "DELETE" and item_id in by_id:
                 self.items.remove(by_id.pop(item_id))
             else:
@@ -209,12 +218,17 @@ class SelfEditMemory:
             system=_PURPOSE,
             prompt=(
                 "## Current memory\n"
-                + "\n".join(f"- {'[new] ' if m.new else ''}{m.text}" for m in self.items)
+                + "\n".join(
+                    f"- [{m.id}] {'[new] ' if m.id in self._edited else ''}{m.text}"
+                    for m in self.items
+                )
                 + "\n\n## Task\n"
                 "Rewrite the memory: merge duplicates, generalize repeated observations into "
                 "habits, and drop timing statistics and one-off details. Items marked [new] "
                 "were added or changed since the last rewrite; where they contradict older "
-                "items, trust the new ones. Do not copy the [new] marks. Put the most useful "
+                "items, trust the new ones. For each memory, list in `from` the ids of the "
+                "current items it is based on; keep an item's text unchanged if it needs no "
+                "edit. Do not copy the ids or [new] marks into the text. Put the most useful "
                 f"memories first. Use at most {budget_tokens} tokens in total (about four "
                 "English characters or one Chinese character per token); shorter is better."
             ),
@@ -225,32 +239,65 @@ class SelfEditMemory:
         )
         rewritten = self._parse_sleep(completion.text) if _finished(completion) else None
         if rewritten:
-            self.items = [
-                MemoryItem(id=i, text=t, new=False) for i, t in enumerate(rewritten, start=1)
-            ]
-            self._next_id = len(self.items) + 1
+            by_id = {item.id: item for item in self.items}
+            items: list[MemoryItem] = []
+            for text, src in rewritten:
+                item = self._carry(text, [by_id[i] for i in src if i in by_id], now)
+                if any(item is kept for kept in items):  # reused twice: second gets its own id
+                    item = item.model_copy(update={"id": self._new_id()}, deep=True)
+                items.append(item)
+            self.items = items
         else:
             # An empty rewrite of a non-empty store is treated as a failure, not as "forget all".
             self.failures["sleep"] += 1
-            for item in self.items:
-                item.new = False
         self._changed = False
+        self._edited.clear()
         self._fit(budget_tokens)
 
+    def _carry(self, text: str, sources: list[MemoryItem], now: datetime) -> MemoryItem:
+        """The rewritten memory, with the evidence of the items it came from."""
+        if len(sources) == 1 and sources[0].text == text:
+            return sources[0]  # unchanged: same item, evidence and importance score
+        if not sources:
+            return MemoryItem(
+                id=self._new_id(),
+                text=text,
+                created=now,
+                last_supported=now,
+                days=[f"{now:%Y-%m-%d}"],
+            )
+        return MemoryItem(
+            id=self._new_id(),
+            text=text,
+            created=min(s.created for s in sources),
+            last_supported=max(s.last_supported for s in sources),
+            support=sum(s.support for s in sources),
+            days=sorted({d for s in sources for d in s.days}),
+            recalls=sum(s.recalls for s in sources),
+        )
+
     @staticmethod
-    def _parse_sleep(text: str) -> list[str] | None:
+    def _parse_sleep(text: str) -> list[tuple[str, list[str]]] | None:
         try:
             memories = json.loads(text).get("memories")
         except (json.JSONDecodeError, AttributeError):
             return None
         if not isinstance(memories, list):
             return None
-        return [m.strip() for m in memories if isinstance(m, str) and m.strip()]
+        out = []
+        for m in memories:
+            if not isinstance(m, dict) or not isinstance(m.get("text"), str):
+                continue
+            src = m.get("from")
+            ids = [i for i in src if isinstance(i, str)] if isinstance(src, list) else []
+            if m["text"].strip():
+                out.append((m["text"].strip(), ids))
+        return out
 
     def _fit(self, budget_tokens: int) -> None:
         kept, used = [], 0
         for item in self.items:
-            used += _cost(item.text)
+            used += item.tokens
             if used > budget_tokens:
                 break
             kept.append(item)
@@ -259,14 +306,9 @@ class SelfEditMemory:
     # --- recall -------------------------------------------------------------------------
 
     def recall(self, ctx: DecisionContext, budget_tokens: int) -> str:
-        query: set[str] = set()
-        for e in ctx.recent:
-            query |= _terms(f"{e.application} {e.window} {e.summary}")
-        # Weight shared terms by rarity in the store (IDF): a term every memory has, like
-        # "exe" or "ai", ranks nothing.
-        item_terms = [_terms(item.text) for item in self.items]
-        df = Counter(t for terms in item_terms for t in terms)
-        n = len(self.items)
-        scores = [sum(math.log(n / df[t]) for t in terms & query) for terms in item_terms]
-        order = sorted(range(n), key=lambda i: -scores[i])
+        if not self.items:
+            return ""
+        query = "\n".join(f"{e.application} {e.window} {e.summary}" for e in ctx.recent)
+        scores = self._relevance.scores(query, [item.text for item in self.items])
+        order = sorted(range(len(self.items)), key=lambda i: -scores[i])
         return truncate_lines([f"- {self.items[i].text}" for i in order], budget_tokens)

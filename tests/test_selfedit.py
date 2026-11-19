@@ -10,6 +10,7 @@ from typing import Any
 from harness.llm import DECISION_MODEL, SLEEP_MODEL, Completion, Usage
 from harness.runner import RunConfig, replay_user
 from memory.base import DecisionContext, approx_tokens
+from memory.items import MemoryItem
 from memory.registry import CONDITIONS
 from memory.selfedit import SelfEditMemory
 from pab.loader import Event, Screen, load_user
@@ -60,8 +61,14 @@ def ev(i: int, app: str = "editor.exe", window: str = "notes.txt", summary: str 
     )
 
 
-def ops(*items: tuple[str, int, str]) -> dict:
+def ops(*items: tuple[str, str, str]) -> dict:
     return {"operations": [{"op": o, "id": i, "text": t} for o, i, t in items]}
+
+
+def rewrite(*memories: str | tuple[str, list[str]]) -> dict:
+    """A sleep reply; a bare string is a memory based on no earlier item."""
+    out = [(m, []) if isinstance(m, str) else m for m in memories]
+    return {"memories": [{"text": t, "from": src} for t, src in out]}
 
 
 def ctx_for(*recent: Event) -> DecisionContext:
@@ -93,14 +100,15 @@ def test_operations_add_update_and_delete() -> None:
     llm = ScriptedLLM(
         extract=[
             ops(
-                ("ADD", 0, "asks AI to translate drafts"), ("ADD", 0, "never asks in spreadsheets")
+                ("ADD", "", "asks AI to translate drafts"),
+                ("ADD", "", "never asks in spreadsheets"),
             ),
             ops(
-                ("UPDATE", 1, "asks AI to polish and translate drafts"),
-                ("DELETE", 2, ""),
-                ("UPDATE", 99, "unknown id is ignored"),
-                ("DELETE", 98, ""),
-                ("ADD", 0, "asks about code errors in VS Code"),
+                ("UPDATE", "m1", "asks AI to polish and translate drafts"),
+                ("DELETE", "m2", ""),
+                ("UPDATE", "m99", "unknown id is ignored"),
+                ("DELETE", "m98", ""),
+                ("ADD", "", "asks about code errors in VS Code"),
             ),
         ]
     )
@@ -115,7 +123,7 @@ def test_operations_add_update_and_delete() -> None:
 
 
 def test_bad_extraction_output_changes_nothing() -> None:
-    llm = ScriptedLLM(extract=[ops(("ADD", 0, "keeps me")), "not json", {"operations": "x"}])
+    llm = ScriptedLLM(extract=[ops(("ADD", "", "keeps me")), "not json", {"operations": "x"}])
     memory = SelfEditMemory(llm, batch_size=1)
     for i in (1, 2, 3):
         memory.observe(ev(i))
@@ -123,7 +131,7 @@ def test_bad_extraction_output_changes_nothing() -> None:
 
 
 def test_next_batch_sees_store_and_only_recent_context() -> None:
-    llm = ScriptedLLM(extract=[ops(("ADD", 0, "drafts in WPS then asks AI"))])
+    llm = ScriptedLLM(extract=[ops(("ADD", "", "drafts in WPS then asks AI"))])
     memory = SelfEditMemory(llm, batch_size=4, context_events=2)
     for i in range(1, 9):
         memory.observe(ev(i))
@@ -142,8 +150,8 @@ def test_next_batch_sees_store_and_only_recent_context() -> None:
 
 def test_sleep_processes_buffered_events_then_rewrites() -> None:
     llm = ScriptedLLM(
-        extract=[ops(("ADD", 0, "a"), ("ADD", 0, "b"))],
-        sleep=[{"memories": ["merged habit"]}],
+        extract=[ops(("ADD", "", "a"), ("ADD", "", "b"))],
+        sleep=[rewrite(("merged habit", ["m1", "m2"]))],
     )
     memory = SelfEditMemory(llm, batch_size=50)
     memory.observe(ev(1))
@@ -152,13 +160,13 @@ def test_sleep_processes_buffered_events_then_rewrites() -> None:
     assert llm.tags() == ["selfedit_extract", "selfedit_sleep"]
     tag, model, prompt = llm.calls[1]
     assert model == SLEEP_MODEL
-    assert {"- [new] a", "- [new] b"} <= set(prompt.splitlines())
+    assert {"- [m1] [new] a", "- [m2] [new] b"} <= set(prompt.splitlines())
     assert texts(memory) == ["merged habit"]
 
 
 def test_sleep_output_over_budget_is_cut_to_fit() -> None:
     long = [f"habit number {i} " + "x" * 200 for i in range(10)]
-    llm = ScriptedLLM(extract=[ops(("ADD", 0, "seed"))], sleep=[{"memories": long}])
+    llm = ScriptedLLM(extract=[ops(("ADD", "", "seed"))], sleep=[rewrite(*long)])
     memory = SelfEditMemory(llm, batch_size=1)
     memory.observe(ev(1))
     memory.consolidate(T0 + timedelta(days=1), budget_tokens=200)
@@ -168,7 +176,7 @@ def test_sleep_output_over_budget_is_cut_to_fit() -> None:
 
 
 def test_bad_sleep_output_keeps_store_within_budget() -> None:
-    adds = [("ADD", 0, f"habit {i} " + "y" * 80) for i in range(6)]
+    adds = [("ADD", "", f"habit {i} " + "y" * 80) for i in range(6)]
     llm = ScriptedLLM(extract=[ops(*adds)], sleep=["not json"])
     memory = SelfEditMemory(llm, batch_size=1)
     memory.observe(ev(1))
@@ -186,8 +194,11 @@ def test_sleep_with_nothing_stored_makes_no_calls() -> None:
 
 def test_ids_stay_unique_after_sleep() -> None:
     llm = ScriptedLLM(
-        extract=[ops(("ADD", 0, "old")), ops(("ADD", 0, "new"), ("UPDATE", 1, "first, edited"))],
-        sleep=[{"memories": ["first", "second"]}],
+        extract=[
+            ops(("ADD", "", "old")),
+            ops(("ADD", "", "new"), ("UPDATE", "m2", "first, edited")),
+        ],
+        sleep=[rewrite(("first", ["m1"]), "second")],
     )
     memory = SelfEditMemory(llm, batch_size=1)
     memory.observe(ev(1))
@@ -199,8 +210,8 @@ def test_ids_stay_unique_after_sleep() -> None:
 
 
 def test_empty_sleep_result_keeps_the_store() -> None:
-    for reply in ({"memories": []}, {"memories": ["  ", ""]}):
-        llm = ScriptedLLM(extract=[ops(("ADD", 0, "keep me"))], sleep=[reply])
+    for reply in (rewrite(), rewrite("  ", "")):
+        llm = ScriptedLLM(extract=[ops(("ADD", "", "keep me"))], sleep=[reply])
         memory = SelfEditMemory(llm, batch_size=1)
         memory.observe(ev(1))
         memory.consolidate(T0 + timedelta(days=1), budget_tokens=1000)
@@ -210,8 +221,11 @@ def test_empty_sleep_result_keeps_the_store() -> None:
 
 def test_sleep_prompt_marks_what_changed_since_the_last_sleep() -> None:
     llm = ScriptedLLM(
-        extract=[ops(("ADD", 0, "old")), ops(("UPDATE", 1, "first, edited"), ("ADD", 0, "new"))],
-        sleep=[{"memories": ["first", "second"]}],
+        extract=[
+            ops(("ADD", "", "old")),
+            ops(("UPDATE", "m2", "first, edited"), ("ADD", "", "new")),
+        ],
+        sleep=[rewrite(("first", ["m1"]), "second")],
     )
     memory = SelfEditMemory(llm, batch_size=1)
     memory.observe(ev(1))
@@ -219,13 +233,13 @@ def test_sleep_prompt_marks_what_changed_since_the_last_sleep() -> None:
     memory.observe(ev(2))
     memory.consolidate(T0 + timedelta(days=2), budget_tokens=1000)
     second_sleep = llm.calls[-1][2].splitlines()
-    assert "- [new] first, edited" in second_sleep
-    assert "- [new] new" in second_sleep
-    assert "- second" in second_sleep
+    assert "- [m2] [new] first, edited" in second_sleep
+    assert "- [m4] [new] new" in second_sleep
+    assert "- [m3] second" in second_sleep
 
 
 def test_sleep_is_skipped_when_nothing_changed() -> None:
-    llm = ScriptedLLM(extract=[ops(("ADD", 0, "habit"))], sleep=[{"memories": ["habit"]}])
+    llm = ScriptedLLM(extract=[ops(("ADD", "", "habit"))], sleep=[rewrite(("habit", ["m1"]))])
     memory = SelfEditMemory(llm, batch_size=1)
     memory.observe(ev(1))
     memory.consolidate(T0 + timedelta(days=1), budget_tokens=1000)
@@ -236,7 +250,7 @@ def test_sleep_is_skipped_when_nothing_changed() -> None:
 
 def test_sleep_output_room_grows_with_the_budget() -> None:
     for budget in (8_000, 30_000):
-        llm = ScriptedLLM(extract=[ops(("ADD", 0, "habit"))])
+        llm = ScriptedLLM(extract=[ops(("ADD", "", "habit"))])
         memory = SelfEditMemory(llm, batch_size=1)
         memory.observe(ev(1))
         memory.consolidate(T0 + timedelta(days=1), budget_tokens=budget)
@@ -258,7 +272,7 @@ def test_short_flush_keeps_a_full_context_tail() -> None:
 
 def test_unusable_or_cut_off_replies_are_counted() -> None:
     cut = Completion(text='{"operations": [', model="m", usage=Usage(), stop_reason="max_tokens")
-    llm = ScriptedLLM(extract=["not json", cut, ops(("ADD", 0, "ok"))])
+    llm = ScriptedLLM(extract=["not json", cut, ops(("ADD", "", "ok"))])
     memory = SelfEditMemory(llm, batch_size=1)
     for i in (1, 2, 3):
         memory.observe(ev(i))
@@ -266,22 +280,92 @@ def test_unusable_or_cut_off_replies_are_counted() -> None:
     assert texts(memory) == ["ok"]
 
 
+# --- shared item model (memory/items.py), so C can score B's store ------------------------
+
+
+def at(i: int) -> datetime:
+    return ev(i).start
+
+
+DAY2 = 25 * 60  # ev(DAY2) is on 2025-12-02
+
+
+def test_items_are_shared_memory_items_stamped_with_event_times() -> None:
+    llm = ScriptedLLM(extract=[ops(("ADD", "", "habit")), ops(("UPDATE", "m1", "habit, refined"))])
+    memory = SelfEditMemory(llm, batch_size=2)
+    memory.observe(ev(1))
+    memory.observe(ev(2))
+    item = memory.items[0]
+    assert isinstance(item, MemoryItem)
+    assert (item.id, item.created, item.last_supported) == ("m1", at(2), at(2))
+    assert (item.support, item.days) == (1, ["2025-12-01"])
+    memory.observe(ev(DAY2))
+    memory.observe(ev(DAY2 + 1))
+    assert item.text == "habit, refined"
+    assert (item.created, item.last_supported) == (at(2), at(DAY2 + 1))
+    assert (item.support, item.days) == (2, ["2025-12-01", "2025-12-02"])
+
+
+def test_sleep_merge_carries_evidence_into_the_new_memory() -> None:
+    llm = ScriptedLLM(
+        extract=[
+            ops(("ADD", "", "a")),
+            ops(("UPDATE", "m1", "a, again")),
+            ops(("ADD", "", "b")),
+        ],
+        sleep=[rewrite(("a and b", ["m1", "m2"]), ("brand new", ["m99"]))],
+    )
+    memory = SelfEditMemory(llm, batch_size=1)
+    for i in (1, 2, DAY2):
+        memory.observe(ev(i))
+    memory.items[0].importance = 0.9
+    now = T0 + timedelta(days=3)
+    memory.consolidate(now, budget_tokens=1000)
+    merged, fresh = memory.items
+    assert merged.id not in {"m1", "m2"} and merged.text == "a and b"
+    assert (merged.created, merged.last_supported) == (at(1), at(DAY2))
+    assert (merged.support, merged.days) == (3, ["2025-12-01", "2025-12-02"])
+    assert merged.importance is None  # new text: C re-scores it
+    # an unknown source id is ignored: the memory starts fresh at sleep time
+    assert (fresh.created, fresh.last_supported, fresh.support) == (now, now, 1)
+    assert fresh.days == ["2025-12-04"]
+
+
+def test_sleep_keeps_an_unchanged_memory_as_is() -> None:
+    llm = ScriptedLLM(
+        extract=[ops(("ADD", "", "keep"), ("ADD", "", "x"), ("ADD", "", "y"))],
+        sleep=[rewrite(("keep", ["m1"]), ("x and y", ["m2", "m3"]))],
+    )
+    memory = SelfEditMemory(llm, batch_size=1)
+    memory.observe(ev(1))
+    kept = memory.items[0]
+    kept.importance, kept.recalls = 0.7, 4
+    memory.consolidate(T0 + timedelta(days=1), budget_tokens=1000)
+    assert memory.items[0] == kept  # same id, evidence and importance score
+
+
 # --- recall --------------------------------------------------------------------------------
 
 
-def test_recall_ignores_terms_every_memory_shares() -> None:
-    memory = _stocked(
-        "asks ai in chat.exe and word.exe",  # matches only the generic "ai" and "exe"
-        "reads news in browser",  # matches the specific "news" and "browser"
-        "uses ai in excel.exe",
-    )
-    text = memory.recall(ctx_for(ev(10, app="browser.exe", window="ai news")), 1000)
-    assert text.splitlines()[0] == "- reads news in browser"
+def test_recall_orders_by_the_relevance_scorer() -> None:
+    class Fixed:
+        def __init__(self) -> None:
+            self.queries: list[str] = []
+
+        def scores(self, query: str, texts: list[str]) -> list[float]:
+            self.queries.append(query)
+            return [0.1, 0.9, 0.5]
+
+    relevance = Fixed()
+    memory = _stocked("a", "b", "c", relevance=relevance)
+    text = memory.recall(ctx_for(ev(10, app="browser.exe", window="Long article")), 1000)
+    assert text.splitlines() == ["- b", "- c", "- a"]
+    assert all(w in relevance.queries[0] for w in ("browser.exe", "Long article", "step 10"))
 
 
-def _stocked(*habits: str) -> SelfEditMemory:
-    llm = ScriptedLLM(extract=[ops(*[("ADD", 0, h) for h in habits])])
-    memory = SelfEditMemory(llm, batch_size=1)
+def _stocked(*habits: str, **kwargs: Any) -> SelfEditMemory:
+    llm = ScriptedLLM(extract=[ops(*[("ADD", "", h) for h in habits])])
+    memory = SelfEditMemory(llm, batch_size=1, **kwargs)
     memory.observe(ev(0))
     return memory
 
@@ -321,8 +405,8 @@ def test_selfedit_runs_through_the_harness(two_day_user: Path) -> None:
     log = load_user(two_day_user)
     samples = build_user_samples(log, SampleConfig())
     llm = ScriptedLLM(
-        extract=[ops(("ADD", 0, "after editing notes, asks chat.exe how to do things"))] * 20,
-        sleep=[{"memories": ["after editing notes, asks chat.exe how to do things"]}],
+        extract=[ops(("ADD", "", "after editing notes, asks chat.exe how to do things"))] * 20,
+        sleep=[rewrite("after editing notes, asks chat.exe how to do things")],
     )
     memory = CONDITIONS["selfedit"]("p900", llm)
     assert memory.name == "selfedit"
@@ -331,3 +415,18 @@ def test_selfedit_runs_through_the_harness(two_day_user: Path) -> None:
     assert any(r.memory_tokens > 0 for r in records)
     decide_prompts = [p for tag, _, p in llm.calls if tag == "decide"]
     assert any("asks chat.exe how to do things" in p for p in decide_prompts)
+
+
+def test_ids_stay_unique_when_a_rewrite_reuses_one_item_twice() -> None:
+    llm = ScriptedLLM(
+        extract=[ops(("ADD", "", "keep"))],
+        sleep=[rewrite(("keep", ["m1"]), ("keep", ["m1"]))],
+    )
+    memory = SelfEditMemory(llm, batch_size=1)
+    memory.observe(ev(1))
+    memory.consolidate(T0 + timedelta(days=1), budget_tokens=1000)
+    ids = [item.id for item in memory.items]
+    assert len(ids) == len(set(ids))
+    first, second = memory.items
+    second.reinforce(T0 + timedelta(days=5))
+    assert first.days == ["2025-12-01"]
