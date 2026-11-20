@@ -60,6 +60,9 @@ Compare two runs on their shared decisions, with paired bootstrap intervals and 
 Both also report **fresh** decisions (no chatbot use in the agent's 5-minute window) separately
 from in-window ones: most positives are the user returning to a chat they can be seen using,
 and fresh decisions are where memory has to help.
+The report's query-similarity line compares `predicted_query` with the typed query on true
+positives (multilingual MiniLM embeddings, cached in `runs/embeddings.sqlite`); it needs
+`uv sync --extra embed` and prints `n/a` without it.
 Pilot numbers so far are in [`docs/results.md`](docs/results.md).
 
 ## Adding a memory condition

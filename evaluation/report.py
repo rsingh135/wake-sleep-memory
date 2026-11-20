@@ -23,6 +23,7 @@ from evaluation.metrics import (
     crossfit_threshold_accuracy,
     intent_scores,
 )
+from evaluation.query_similarity import QuerySimilarity, read_query_similarity
 from harness.llm import DECISION_MODEL
 from harness.runner import DecisionRecord, read_records
 from pab.label_intents import IntentLabel, read_labels
@@ -62,6 +63,7 @@ class RunReport(BaseModel):
     intent_query_only: IntentScores
     per_user_accuracy: dict[str, float]
     by_stratum: dict[str, StratumScores] = {}
+    query_similarity: QuerySimilarity | None = None
     mean_memory_tokens: float
     usd: float
 
@@ -92,6 +94,7 @@ def summarize(
     records: Sequence[DecisionRecord],
     labels: dict[str, IntentLabel],
     strata: dict[str, str] | None = None,
+    query_sim: QuerySimilarity | None = None,
 ) -> RunReport:
     parsed = [r for r in records if r.decision.need_help is not None]
     pred_intents = [r.decision.intent for r in parsed]
@@ -118,6 +121,7 @@ def summarize(
         ),
         per_user_accuracy={u: sum(v) / len(v) for u, v in sorted(by_user.items())},
         by_stratum=by_stratum(records, strata) if strata else {},
+        query_similarity=query_sim,
         mean_memory_tokens=sum(r.memory_tokens for r in records) / max(1, len(records)),
         usd=sum(r.usage.cost_usd(DECISION_MODEL) for r in records if not r.from_cache),
     )
@@ -125,6 +129,16 @@ def summarize(
 
 def _fmt(x: float | None) -> str:
     return "n/a" if x is None else f"{x:.3f}"
+
+
+def _query_line(sim: QuerySimilarity | None) -> str:
+    if sim is None or sim.mean is None:
+        why = "install the embed extra" if sim is None else "no true positives with a typed query"
+        return f"  query similarity  n/a ({why})"
+    return (
+        f"  query similarity  mean {sim.mean:.3f}  median {sim.median:.3f}  "
+        f"(n={sim.n} true positives, {sim.model})"
+    )
 
 
 def format_report(rep: RunReport) -> str:
@@ -139,6 +153,7 @@ def format_report(rep: RunReport) -> str:
         f"  intent  acc {i.accuracy:.3f}  macro-F1 {i.macro_f1:.3f}  (n={i.n} true positives)",
         f"  intent, typed-query labels only  acc {q.accuracy:.3f}  macro-F1 {q.macro_f1:.3f}"
         f"  (n={q.n})",
+        _query_line(rep.query_similarity),
         f"  memory  {rep.mean_memory_tokens:.0f} tokens/decision   decision cost ${rep.usd:.4f}",
         "  per-user acc  " + "  ".join(f"{u} {a:.2f}" for u, a in rep.per_user_accuracy.items()),
     ]
@@ -165,7 +180,9 @@ def main(
     ),
 ) -> None:
     records = read_records(run_dir / "decisions.jsonl")
-    typer.echo(format_report(summarize(records, read_labels(labels), read_strata(samples))))
+    query_sim = read_query_similarity(records, Path("runs") / "embeddings.sqlite")
+    rep = summarize(records, read_labels(labels), read_strata(samples), query_sim)
+    typer.echo(format_report(rep))
 
 
 if __name__ == "__main__":
