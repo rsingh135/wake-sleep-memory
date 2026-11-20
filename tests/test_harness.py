@@ -1,13 +1,21 @@
 import json
 from pathlib import Path
 
+from anthropic.types import ThinkingBlock
+
 from harness.agent import SYSTEM, VARIANTS, build_prompt, decide, parse_decision
 from harness.llm import AnthropicLLM, CostLog, ResponseCache
 from harness.runner import RunConfig, replay_user, run_condition
 from memory.base import DecisionContext, NoMemory, approx_tokens, truncate_lines
 from pab.loader import load_user
 from pab.samples import SampleConfig, build_user_samples
-from tests.fakes import FakeAnthropicClient, FakeLLM, SpyMemory
+from tests.fakes import (
+    FakeAnthropicClient,
+    FakeLLM,
+    ScriptedAnthropicClient,
+    SpyMemory,
+    tool_use,
+)
 
 
 def test_memory_never_sees_the_future(two_day_user: Path) -> None:
@@ -98,6 +106,61 @@ def test_truncated_responses_are_not_cached(tmp_path: Path) -> None:
     llm.complete(model="claude-haiku-5-5", system="s", prompt="p")
     llm.complete(model="claude-haiku-5-5", system="s", prompt="p")
     assert client.calls == 2
+
+
+MEMORY_TOOL = {"type": "memory_20250818", "name": "memory"}
+
+
+def _converse_llm(tmp_path: Path, client: ScriptedAnthropicClient) -> AnthropicLLM:
+    return AnthropicLLM(
+        ResponseCache(tmp_path / "c.sqlite"), CostLog(tmp_path / "cost.jsonl"), client=client
+    )
+
+
+def test_converse_returns_plain_blocks_and_caches_tool_turns(tmp_path: Path) -> None:
+    thinking = ThinkingBlock(type="thinking", thinking="look first", signature="sig")
+    view = tool_use("t1", command="view", path="/memories")
+    client = ScriptedAnthropicClient([([thinking, view], "tool_use")])
+    llm = _converse_llm(tmp_path, client)
+    kwargs = dict(
+        model="claude-haiku-5-5",
+        system="s",
+        messages=[{"role": "user", "content": "events"}],
+        tools=[MEMORY_TOOL],
+        max_tokens=4096,
+        effort="low",
+        tag="native_wake",
+    )
+    first = llm.converse(**kwargs)
+    assert first.stop_reason == "tool_use" and not first.from_cache
+    assert first.content == [
+        {"type": "thinking", "thinking": "look first", "signature": "sig"},
+        {"type": "tool_use", "id": "t1", "name": "memory", "input": view.input},
+    ]
+    request = client.requests[0]
+    assert request["tools"] == [MEMORY_TOOL] and request["output_config"] == {"effort": "low"}
+    assert "thinking" not in request and "tool_choice" not in request
+    second = llm.converse(**kwargs)
+    assert len(client.requests) == 1 and second.from_cache and second.content == first.content
+    rows = [json.loads(line) for line in (tmp_path / "cost.jsonl").read_text().splitlines()]
+    assert [r["tag"] for r in rows] == ["native_wake"] and rows[0]["usd"] > 0
+    # the next turn (longer history) is a new request
+    llm.converse(
+        **{
+            **kwargs,
+            "messages": [*kwargs["messages"], {"role": "assistant", "content": first.content}],
+        }
+    )
+    assert len(client.requests) == 2
+
+
+def test_converse_does_not_cache_cut_off_turns(tmp_path: Path) -> None:
+    client = ScriptedAnthropicClient([([], "max_tokens"), ([], "max_tokens")])
+    llm = _converse_llm(tmp_path, client)
+    kwargs = dict(model="claude-haiku-5-5", system="s", messages=[], tools=[MEMORY_TOOL])
+    assert llm.converse(**kwargs).stop_reason == "max_tokens"
+    llm.converse(**kwargs)
+    assert len(client.requests) == 2
 
 
 def test_budget_helpers() -> None:
