@@ -26,10 +26,12 @@ class ScriptedLLM:
     def __init__(self, extract: list[Any] | None = None, sleep: list[Any] | None = None) -> None:
         self.queues = {"selfedit_extract": list(extract or []), "selfedit_sleep": list(sleep or [])}
         self.calls: list[tuple[str, str, str]] = []  # (tag, model, prompt)
+        self.systems: list[str] = []
         self.kwargs: list[dict[str, Any]] = []
 
     def complete(self, *, model: str, system: str, prompt: str, tag: str = "", **kw: Any):
         self.calls.append((tag, model, prompt))
+        self.systems.append(system)
         self.kwargs.append(kw)
         queue = self.queues.get(tag)
         if queue is None:
@@ -278,6 +280,19 @@ def test_unusable_or_cut_off_replies_are_counted() -> None:
         memory.observe(ev(i))
     assert memory.failures["extract"] == 2
     assert texts(memory) == ["ok"]
+
+
+def test_memories_keep_the_language_of_the_activity() -> None:
+    # Most activity text is Chinese; English memories would only match on app names.
+    llm = ScriptedLLM(extract=[ops(("ADD", "", "habit"))])
+    memory = SelfEditMemory(llm, batch_size=1)
+    memory.observe(ev(1))
+    memory.consolidate(T0 + timedelta(days=1), budget_tokens=1000)
+    assert llm.tags() == ["selfedit_extract", "selfedit_sleep"]
+    for system in llm.systems:
+        assert "same language as the activity" in system
+        assert "在WPS" in system  # a Chinese example, so the examples don't pull to English
+    assert "do not translate" in llm.calls[1][2].lower()
 
 
 # --- shared item model (memory/items.py), so C can score B's store ------------------------

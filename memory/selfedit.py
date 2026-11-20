@@ -42,12 +42,13 @@ _PURPOSE = (
     "You keep a short memory of one person's computer habits, for an assistant that must "
     "decide when this person is about to want help from an AI chatbot and what help. "
     "Memories are task-to-help habits: what kind of work leads them to ask an AI and what "
-    "they ask for (e.g. 'when drafting a report in WPS, asks AI to polish or translate it'), "
-    "and what work they do without asking (e.g. 'edits spreadsheets in Excel without AI "
-    "help'). Never record timing statistics (times of day, how often, how long ago) or "
-    "one-off details such as a single file, page or question. Each memory is one short "
-    "sentence; keep app names and key terms exactly as they appear in the activity. "
-    "Answer with the requested JSON only."
+    "they ask for (e.g. '在WPS写报告时，常请AI润色或翻译'), and what work they do without "
+    "asking (e.g. 'edits spreadsheets in Excel without AI help'). Never record timing "
+    "statistics (times of day, how often, how long ago) or one-off details such as a single "
+    "file, page or question. Each memory is one short sentence written in the same language "
+    "as the activity it comes from (Chinese activity gives a Chinese memory), keeping app "
+    "names and key task words exactly as they appear: memories are matched to new activity "
+    "by shared words, so never translate them. Answer with the requested JSON only."
 )
 
 EXTRACT_SCHEMA: dict[str, Any] = {
@@ -228,7 +229,8 @@ class SelfEditMemory:
                 "were added or changed since the last rewrite; where they contradict older "
                 "items, trust the new ones. For each memory, list in `from` the ids of the "
                 "current items it is based on; keep an item's text unchanged if it needs no "
-                "edit. Do not copy the ids or [new] marks into the text. Put the most useful "
+                "edit. Keep each memory in its own language; do not translate. Do not copy "
+                "the ids or [new] marks into the text. Put the most useful "
                 f"memories first. Use at most {budget_tokens} tokens in total (about four "
                 "English characters or one Chinese character per token); shorter is better."
             ),
