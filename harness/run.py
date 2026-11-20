@@ -12,7 +12,7 @@ from typing import Annotated
 
 import typer
 
-from evaluation.report import format_report, read_strata, summarize
+from evaluation.report import format_report, read_history, read_strata, summarize
 from harness.agent import VARIANTS
 from harness.llm import default_llm
 from harness.runner import RunConfig, run_condition, write_records
@@ -67,7 +67,10 @@ def main(
             indent=2,
         )
     )
-    typer.echo(format_report(summarize(records, read_labels(labels), read_strata(samples))))
+    history = read_history(samples, data_dir, cfg.sleep_gap)
+    typer.echo(
+        format_report(summarize(records, read_labels(labels), read_strata(samples), history))
+    )
     typer.echo(f"records -> {out}  (decision set {fingerprint(chosen)})")
 
 

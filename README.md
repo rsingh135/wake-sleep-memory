@@ -60,6 +60,9 @@ Compare two runs on their shared decisions, with paired bootstrap intervals and 
 Both also report **fresh** decisions (no chatbot use in the agent's 5-minute window) separately
 from in-window ones: most positives are the user returning to a chat they can be seen using,
 and fresh decisions are where memory has to help.
+The report also splits results by active days of history before each decision (<3, 3–7, 7–14,
+14+), for users with ≥7 active days (the main analysis) and for all users in the samples file;
+this reads the event logs in `data/raw` (`--data-dir`) for prior sleeps and users' total days.
 Pilot numbers so far are in [`docs/results.md`](docs/results.md).
 
 ## Adding a memory condition
