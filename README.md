@@ -74,6 +74,9 @@ Credentials: put `HARNESS_ANTHROPIC_API_KEY=...` in a `.env` file in the repo ro
 `ANTHROPIC_API_KEY` from your shell are unaffected. `ANTHROPIC_API_KEY` and `ant auth login`
 still work when the harness variable is absent.
 
+The `rag` condition needs the embedding model (about 470 MB on first use):
+`uv sync --extra embed`.
+
 `--model` picks the model that decides; each decision record names it, and the report's cost
 line prices it. A memory module's own calls (note writing, sleep) keep their own models.
 

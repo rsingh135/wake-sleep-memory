@@ -13,7 +13,7 @@ import threading
 from collections import Counter
 from collections.abc import Sequence
 from functools import lru_cache
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class Relevance(Protocol):
@@ -43,18 +43,30 @@ DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-
 
 
 class EmbeddingRelevance:
-    """Cosine similarity of multilingual sentence embeddings, clipped to [0, 1]."""
+    """Cosine similarity of multilingual sentence embeddings, clipped to [0, 1].
+
+    The encoder reads only the first 128 tokens of a text. A query made of several lines (the
+    events of the recent window, oldest first) is often longer than that, so each line is
+    embedded on its own and the similarities are averaged: as one text, the newest events would
+    be cut off. A stored text past the limit is matched on its start.
+    """
 
     def __init__(self, model_name: str = DEFAULT_EMBEDDING_MODEL) -> None:
         self.model_name = model_name
+        self._cache: dict[str, Any] = {}  # text -> embedding; RAG re-scores the same history
 
     def scores(self, query: str, texts: Sequence[str]) -> list[float]:
         if not texts:
             return []
-        model = _load(self.model_name)
-        vecs = model.encode([query, *texts], normalize_embeddings=True)
-        q, rest = vecs[0], vecs[1:]
-        return [max(0.0, float(v @ q)) for v in rest]
+        lines = [line for line in query.splitlines() if line.strip()] or [query]
+        new = list(dict.fromkeys(t for t in [*lines, *texts] if t not in self._cache))
+        if new:
+            model = _load(self.model_name)
+            self._cache.update(zip(new, model.encode(new, normalize_embeddings=True), strict=True))
+        queries = [self._cache[line] for line in lines]
+        return [
+            max(0.0, sum(float(self._cache[t] @ q) for q in queries) / len(queries)) for t in texts
+        ]
 
 
 _LOAD_LOCK = threading.Lock()
