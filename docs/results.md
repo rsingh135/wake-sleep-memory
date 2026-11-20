@@ -3,6 +3,57 @@
 Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they contain
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
+## 2026-11-20: the fixed eval set for final runs (#15)
+
+`subsample_eval` gave every user the same quota, so quota that a small user could not fill
+was lost: at `--n-eval 2000` the subset had only 1,586 decisions, and adding users made it
+smaller (1,310 for all 17). Unused quota now goes to users who still have samples; the output
+is unchanged whenever no user runs short.
+
+Every final run (#12) uses this set. Build it, label its positives once, then run each
+condition on all of it (`--n 0`, the default) and check that the fingerprint `harness.run`
+prints (also in the run's `config.json`) matches:
+
+```bash
+uv run python -m pab.samples          # defaults: users with >= 7 active days, 2,000, seed 0
+uv run python -m pab.label_intents    # ~1,000 short Sonnet calls, under $1
+uv run python -m harness.run --condition <name> --name <name>-final
+```
+
+| Set | Users | Decisions | Positives | Fresh (pos) | In-window (pos) | Fingerprint |
+|---|---|---|---|---|---|---|
+| main: users with ≥7 active days | 7 | 1,994 | 997 | 733 (231) | 1,261 (766) | `2082d12d8b8f` |
+| secondary: all users (`--min-days 1`) | 17 | 1,992 | 996 | 726 (262) | 1,266 (734) | `1177d0f26e40` |
+
+- Per user (main set), pairs of one positive and one negative: p004 42, p006 53, p013 130
+  (every eval-day positive they have), and 193 each for p001, p002, p005 and p017.
+- Every fresh positive is kept (231 in the main set), so fresh-stratum intervals stay wider
+  than in-window ones whatever the total.
+- For the secondary set, write to other files so the main one is kept:
+  `pab.samples --min-days 1 --out data/samples/all_users.jsonl --eval-out
+  data/samples/eval_all_users.jsonl`, then `harness.run --samples
+  data/samples/eval_all_users.jsonl`. The by-history report (#4) splits either set.
+- A `--n 200` pilot drawn from the new file is still 196 decisions (96 fresh), but not the
+  same ones as before, so earlier pilots are not comparable with new ones: rerun `none` on
+  the new file before comparing.
+
+Estimated cost per condition on the main set, at Haiku 5.5 for decisions (decision cost
+scaled 10x from the n=196 pilots; memory-side costs from the 7 users' 22,988 events and 87
+active days):
+
+| Condition | Decisions | Memory calls | Total |
+|---|---|---|---|
+| `none` | ~$0.50 | none | ~$0.50 |
+| `recency` | ~$1.10 | none | ~$1.10 |
+| `full` (ceiling) | ~$26 | none | ~$26 |
+| `rag`, `kg` | ~$0.60 | none | ~$0.60 |
+| `selfedit` (B) | ~$0.60 | extraction + sleep, ~$1 | ~$1.60 |
+| `importance` (C) | ~$0.60 | B's + importance scoring, ~$1.50 | ~$2.10 |
+| `genagents` | ~$1.10 | one importance score per event, ~575 Sonnet calls, ~$5 | ~$6 |
+
+Memory-side calls are cached, so the recall-budget sweep (1k / 2k / 4k) re-bills only the
+decisions. `native` (#8) is estimated in its PR.
+
 ## 2026-11-16: pilot rerun on the fresh-oversampled subset, and the prompt choice (#14)
 
 Same setup as the 2026-11-13 pilot (Haiku 5.5, recall budget 2,000, 7 users, n=196), but
