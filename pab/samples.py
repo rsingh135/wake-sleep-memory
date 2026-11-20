@@ -27,6 +27,7 @@ earn its keep, so results are reported per stratum and the scored subset over-re
 from __future__ import annotations
 
 import bisect
+import hashlib
 import itertools
 import math
 import random
@@ -226,10 +227,26 @@ def _take(rng: random.Random, cell: list[DecisionSample], k: int, fresh_share: f
     return rng.sample(fresh, n_fresh) + rng.sample(rest, k - n_fresh)
 
 
+def _per_user_level(caps: dict[str, int], pairs: int) -> int:
+    """Pairs per user, equal for everyone who has that many, with what short users leave
+    unused shared among the rest. Equals ``pairs // users`` (at least 1) when nobody is short,
+    so subsets drawn before this redistribution existed are unchanged."""
+    level = max(1, pairs // len(caps))
+    fixed: set[str] = set()
+    while short := [u for u in caps if u not in fixed and caps[u] < level]:
+        fixed.update(short)
+        rest = len(caps) - len(fixed)
+        if not rest:
+            break
+        level = max(level, (pairs - sum(caps[u] for u in fixed)) // rest)
+    return level
+
+
 def subsample_eval(
     samples: list[DecisionSample], n_total: int, seed: int = 0, fresh_share: float = 0.5
 ) -> list[DecisionSample]:
-    """Scored subset: about equal samples per user, balanced labels within each user, and up to
+    """Scored subset: about equal samples per user (quota a user cannot fill goes to the
+    others), balanced labels within each user, and up to
     ``fresh_share`` of each user's positives and negatives drawn from fresh decisions.
 
     Fresh positives are scarce (about one in eight), so in practice every one is kept.
@@ -242,14 +259,21 @@ def subsample_eval(
     users = sorted({u for u, _ in groups})
     if not users:
         return []
-    per_cell = max(1, n_total // (2 * len(users)))
+    caps = {u: min(len(groups.get((u, True), [])), len(groups.get((u, False), []))) for u in users}
+    level = _per_user_level(caps, n_total // 2)
     chosen: list[DecisionSample] = []
     for user in users:
         cells = [groups.get((user, True), []), groups.get((user, False), [])]
-        k = min(per_cell, *(len(c) for c in cells))
+        k = min(level, caps[user])
         for cell in cells:
             chosen.extend(_take(rng, cell, k, fresh_share))
     return sorted(chosen, key=lambda s: (s.user_id, s.time))
+
+
+def fingerprint(samples: Sequence[DecisionSample]) -> str:
+    """Short hash of the chosen sample ids, so runs can be checked to use the same set."""
+    blob = "\n".join(sorted(s.sample_id for s in samples))
+    return hashlib.sha256(blob.encode()).hexdigest()[:12]
 
 
 def write_jsonl(samples: list[DecisionSample], path: Path) -> None:
@@ -291,7 +315,7 @@ def main(
         evals = sum(s.split == "eval" for s in mine)
         typer.echo(f"  {user}: {len(mine)} samples ({pos} pos), {evals} in eval days")
     typer.echo(f"all: {len(samples)} -> {out}")
-    typer.echo(f"eval subset: {len(subset)} -> {eval_out}")
+    typer.echo(f"eval subset: {len(subset)} -> {eval_out}  (fingerprint {fingerprint(subset)})")
     for st in ("fresh", "in-window"):
         mine = [s for s in subset if stratum(s) == st]
         pos = sum(s.need_help for s in mine)
