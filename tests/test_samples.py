@@ -6,6 +6,7 @@ from pab.samples import (
     DecisionSample,
     SampleConfig,
     build_user_samples,
+    fingerprint,
     llm_onsets,
     split_days,
     stratum,
@@ -148,10 +149,10 @@ def test_minutes_since_llm_and_freshness(tmp_path: Path) -> None:
     assert len(got) == 4 and all(expected[k] == v for k, v in got.items())
 
 
-def _sample(i: int, need_help: bool, fresh: bool) -> DecisionSample:
+def _sample(i: int, need_help: bool, fresh: bool, user: str = "u") -> DecisionSample:
     return DecisionSample(
-        sample_id=f"s{i}",
-        user_id="u",
+        sample_id=f"{user}{i}",
+        user_id=user,
         time=BASE + timedelta(minutes=i),
         target_event_id=f"e{i}",
         need_help=need_help,
@@ -174,3 +175,36 @@ def test_subsample_keeps_scarce_fresh_samples() -> None:
     assert sum(bool(s.fresh) for s in chosen_neg) == 3  # ceil(5 * 0.5)
     assert stratum(chosen_pos[0]) in ("fresh", "in-window")
     assert stratum(_sample(0, True, True).model_copy(update={"fresh": None})) == "unknown"
+
+
+def _user(user: str, pairs: int) -> list[DecisionSample]:
+    return [_sample(i, True, i % 3 == 0, user) for i in range(pairs)] + [
+        _sample(1000 + i, False, i % 3 == 0, user) for i in range(pairs)
+    ]
+
+
+def test_subsample_gives_unused_quota_to_users_with_samples_left() -> None:
+    samples = _user("big1", 50) + _user("big2", 50) + _user("small", 4)
+    subset = subsample_eval(samples, n_total=60)  # 10 pairs per user, but "small" has 4
+    per_user = {u: sum(s.user_id == u for s in subset) for u in ("big1", "big2", "small")}
+    assert per_user == {"big1": 26, "big2": 26, "small": 8}  # 13 + 13 + 4 pairs = 30
+    assert sum(s.need_help for s in subset) == len(subset) // 2
+
+
+def test_subsample_is_unchanged_when_no_user_runs_short() -> None:
+    samples = _user("a", 30) + _user("b", 40)
+    subset = subsample_eval(samples, n_total=40, seed=3)
+    assert {u: sum(s.user_id == u for s in subset) for u in "ab"} == {"a": 20, "b": 20}
+    assert subset == subsample_eval(samples, n_total=40, seed=3)
+
+
+def test_subsample_stops_at_what_exists() -> None:
+    subset = subsample_eval(_user("a", 5) + _user("b", 3), n_total=1000)
+    assert len(subset) == 16
+
+
+def test_fingerprint_identifies_the_set_not_its_order() -> None:
+    samples = _user("a", 5)
+    assert fingerprint(samples) == fingerprint(list(reversed(samples)))
+    assert fingerprint(samples) != fingerprint(samples[1:])
+    assert len(fingerprint(samples)) == 12

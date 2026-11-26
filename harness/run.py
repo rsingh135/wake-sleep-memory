@@ -19,7 +19,7 @@ from harness.runner import RunConfig, run_condition, write_records
 from memory.registry import CONDITIONS
 from pab.label_intents import read_labels
 from pab.loader import load_all
-from pab.samples import read_jsonl, subsample_eval
+from pab.samples import fingerprint, read_jsonl, subsample_eval
 
 
 def main(
@@ -61,13 +61,14 @@ def main(
                 "condition": condition,
                 "n": n,
                 "samples": str(samples),
+                "samples_fingerprint": fingerprint(chosen),
                 **cfg.model_dump(mode="json"),
             },
             indent=2,
         )
     )
     typer.echo(format_report(summarize(records, read_labels(labels), read_strata(samples))))
-    typer.echo(f"records -> {out}")
+    typer.echo(f"records -> {out}  (decision set {fingerprint(chosen)})")
 
 
 if __name__ == "__main__":
