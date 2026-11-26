@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -48,6 +48,15 @@ def _sleeps_before(prev: Event | None, nxt: Event, gap: timedelta) -> bool:
     if prev is None:
         return False
     return nxt.day != prev.day or nxt.start - prev.end > gap
+
+
+def sleep_times(log: UserLog, gap: timedelta) -> list[datetime]:
+    """Start times of the events that :func:`replay_user` consolidates before observing.
+
+    A decision at ``t`` has slept ``bisect_left(sleep_times(...), t)`` times.
+    """
+    ev = log.events
+    return [ev[i].start for i in range(1, len(ev)) if _sleeps_before(ev[i - 1], ev[i], gap)]
 
 
 def replay_user(
