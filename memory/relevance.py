@@ -9,6 +9,7 @@ Chinese (no word boundaries) and English alike. It is the default and what tests
 from __future__ import annotations
 
 import math
+import threading
 from collections import Counter
 from collections.abc import Sequence
 from functools import lru_cache
@@ -56,8 +57,18 @@ class EmbeddingRelevance:
         return [max(0.0, float(v @ q)) for v in rest]
 
 
+_LOAD_LOCK = threading.Lock()
+
+
+def _load(name: str):
+    """One model instance per name, loaded once even when worker threads ask at the same time
+    (``lru_cache`` alone lets concurrent first calls each load the ~470 MB model)."""
+    with _LOAD_LOCK:
+        return _load_uncached(name)
+
+
 @lru_cache(maxsize=2)
-def _load(name: str):  # pragma: no cover - needs the optional model download
+def _load_uncached(name: str):  # pragma: no cover - needs the optional model download
     from sentence_transformers import SentenceTransformer
 
     return SentenceTransformer(name)

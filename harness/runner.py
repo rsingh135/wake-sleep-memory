@@ -23,6 +23,11 @@ from pab.loader import Event, UserLog
 from pab.samples import DecisionSample, visible_history
 
 
+def finished_history(events: list[Event], t: datetime, window: timedelta) -> list[Event]:
+    """The agent's window: events in ``[t - window, t)`` that have also ended by ``t``."""
+    return [e for e in visible_history(events, t, window) if e.end <= t]
+
+
 class RunConfig(BaseModel):
     window: timedelta = timedelta(minutes=5)
     sleep_gap: timedelta = timedelta(hours=4)
@@ -53,7 +58,9 @@ def _sleeps_before(prev: Event | None, nxt: Event, gap: timedelta) -> bool:
 def sleep_times(log: UserLog, gap: timedelta) -> list[datetime]:
     """Start times of the events that :func:`replay_user` consolidates before observing.
 
-    A decision at ``t`` has slept ``bisect_left(sleep_times(...), t)`` times.
+    A decision at ``t`` has slept ``bisect_left(sleep_times(...), t)`` times, except in the rare
+    case where an event still running at ``t`` holds back the events after it (and their
+    sleeps) until it ends.
     """
     ev = log.events
     return [ev[i].start for i in range(1, len(ev)) if _sleeps_before(ev[i - 1], ev[i], gap)]
@@ -70,18 +77,20 @@ def replay_user(
     records: list[DecisionRecord] = []
     i = 0  # next event to observe
     for s in sorted(samples, key=lambda s: s.time):
-        while i < len(events) and events[i].start < s.time:
+        # An event is known once it has ended: one still running at the decision time would
+        # show its end time and a summary of what happens after it.
+        while i < len(events) and events[i].start < s.time and events[i].end <= s.time:
             prev = events[i - 1] if i else None
             if _sleeps_before(prev, events[i], cfg.sleep_gap):
                 memory.consolidate(events[i].start, cfg.store_budget)
             memory.observe(events[i])
             i += 1
-        assert all(e.start < s.time for e in events[:i])
+        assert all(e.end <= s.time for e in events[:i])
 
         ctx = DecisionContext(
             user_id=log.user_id,
             time=s.time,
-            recent=visible_history(events, s.time, cfg.window),
+            recent=finished_history(events, s.time, cfg.window),
         )
         memory_text = memory.recall(ctx, cfg.recall_budget)
         result = decide(

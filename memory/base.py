@@ -43,11 +43,25 @@ class MemoryModule(Protocol):
 def approx_tokens(text: str) -> int:
     """Cheap, deterministic token estimate used for every budget.
 
-    CJK characters count about one token each; other text about four characters per token.
-    It only has to be the same ruler for every condition, not exact.
+    CJK characters (and fullwidth punctuation) count one token each; other text about four
+    characters per token. It only has to be the same ruler for every condition, not exact:
+    on the event logs it undercounts billed tokens about 3x (timestamps, paths and mixed
+    scripts tokenize densely), so budgets are nominal, not API tokens.
     """
-    cjk = sum(1 for ch in text if "　" <= ch <= "鿿" or "豈" <= ch <= "﫿")
+    cjk = sum(1 for ch in text if _is_cjk(ord(ch)))
     return cjk + (len(text) - cjk + 3) // 4
+
+
+_CJK_RANGES = (
+    (0x3000, 0x9FFF),  # CJK punctuation, kana, Ext A, unified ideographs
+    (0xF900, 0xFAFF),  # compatibility ideographs
+    (0xFF00, 0xFFEF),  # fullwidth forms: ， ： ！ （ ）
+    (0x20000, 0x3134F),  # Ext B to G
+)
+
+
+def _is_cjk(code: int) -> bool:
+    return any(lo <= code <= hi for lo, hi in _CJK_RANGES)
 
 
 def truncate_lines(lines: Sequence[str], budget_tokens: int) -> str:
