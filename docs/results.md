@@ -58,6 +58,11 @@ Takeaways:
 - Token counts in this log come from `approx_tokens`, which undercounts Chinese text: `full`
   is billed about 285k input tokens per decision, not 70k. Budgets are therefore looser in
   real tokens than their nominal values.
+- These runs predate two changes, so rerunning them will not reproduce the numbers exactly:
+  the causality fix (#32, 4 of 1,586 decisions), and a B/C budget fix made after the pilot:
+  a memory's cost now includes its `- ` prefix, as the recall text is counted. Before it, C
+  could pick a set of memories that fit the budget and then lose the last one when rendered,
+  which matters most at the tight budget.
 
 Next: rerun tight B/C at n≈600 to confirm the AUROC gain, sweep the budget (e.g. 75/200,
 150/400, 300/800) to see where the gap opens and closes, and run the four C ablations at the

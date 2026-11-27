@@ -51,6 +51,10 @@ class RankedMemory(SelfEditMemory):
         # Called at the end of every sleep that rewrote (or failed to rewrite) the store.
         if self.config.w_llm > 0 and self.items:
             score_importance(self._llm, self.items)
+            # Items the reply left out fall back to behavioral evidence alone; count the sleep
+            # so a run reports it (they are retried at the next sleep).
+            if any(item.importance is None for item in self.items):
+                self.failures["importance"] += 1
         if not self._rank_forget or self._now is None:
             super()._fit(budget_tokens)
             return
@@ -65,4 +69,4 @@ class RankedMemory(SelfEditMemory):
         )
         for item in chosen:
             item.recalls += 1
-        return truncate_lines([f"- {item.text}" for item in chosen], budget_tokens)
+        return truncate_lines([item.line for item in chosen], budget_tokens)

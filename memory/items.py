@@ -27,8 +27,15 @@ class MemoryItem(BaseModel):
     importance: float | None = None  # LLM-judged, 0..1; None until scored at sleep
 
     @property
+    def line(self) -> str:
+        """The item as it appears in a decision prompt."""
+        return f"- {self.text}"
+
+    @property
     def tokens(self) -> int:
-        return approx_tokens(self.text) + 1  # +1 for the line break, as in truncate_lines
+        """Budget cost of :attr:`line`, counted the way ``truncate_lines`` counts it, so a set
+        of items that fits a budget by ``tokens`` is never cut when rendered."""
+        return approx_tokens(self.line) + 1  # +1 for the line break
 
     def reinforce(self, at: datetime) -> None:
         """Record new evidence for this item."""

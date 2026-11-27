@@ -70,7 +70,7 @@ def test_forgetting_evicts_low_value_items_not_the_tail() -> None:
     )
     memory = RankedMemory(llm, batch_size=1)
     memory.observe(ev(1))
-    budget = approx_tokens(useful) + 1
+    budget = approx_tokens(f"- {useful}") + 1
     memory.consolidate(T0 + timedelta(hours=12), budget_tokens=budget)
     # B's tail-drop would keep the first item (the noise); C keeps the important one.
     assert [i.text for i in memory.items] == [useful]
@@ -87,7 +87,7 @@ def test_forget_only_ablation_and_b_drop_the_tail() -> None:
         memory = CONDITIONS[name]("u", llm)
         memory._batch_size = 1
         memory.observe(ev(1))
-        memory.consolidate(T0 + timedelta(hours=12), budget_tokens=approx_tokens(noise) + 1)
+        memory.consolidate(T0 + timedelta(hours=12), budget_tokens=approx_tokens(f"- {noise}") + 1)
         assert [i.text for i in memory.items] == [noise], name
 
 
@@ -121,3 +121,40 @@ def test_registry_names_match_module_names() -> None:
     for name, factory in CONDITIONS.items():
         if name.startswith("importance"):
             assert factory("u", llm).name == name
+
+
+def test_recall_never_drops_an_item_it_counted() -> None:
+    # Each line costs one token more once rendered with its "- " prefix; the budget is counted
+    # on the rendered line, so what is chosen is what is shown.
+    a, b = "abcd", "efgh"
+    llm = ImportanceLLM(
+        {a: 9, b: 9},
+        extract=[ops(("ADD", "", a), ("ADD", "", b))],
+        sleep=[rewrite((a, ["m1"]), (b, ["m2"]))],
+    )
+    memory = _filled(llm, [a, b])
+    ctx = ctx_for(ev(3))
+    for budget in range(1, 10):
+        before = [i.recalls for i in memory.items]
+        shown = memory.recall(ctx, budget_tokens=budget).splitlines()
+        counted = [i.line for i, n in zip(memory.items, before, strict=True) if i.recalls > n]
+        assert sorted(shown) == sorted(counted)
+        assert approx_tokens("\n".join(shown)) <= budget
+
+
+def test_unscored_items_are_reported_as_a_failure() -> None:
+    class SilentImportanceLLM(ImportanceLLM):
+        def complete(self, *, tag: str = "", **kw: Any):
+            reply = super().complete(tag=tag, **kw)
+            if tag == "importance":
+                return reply.model_copy(update={"text": '{"scores": []}'})
+            return reply
+
+    llm = SilentImportanceLLM(
+        {},
+        extract=[ops(("ADD", "", "asks AI to translate drafts"))],
+        sleep=[rewrite(("asks AI to translate drafts", ["m1"]))],
+    )
+    memory = _filled(llm, ["asks AI to translate drafts"])
+    assert memory.items[0].importance is None
+    assert memory.failures["importance"] == 1
