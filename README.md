@@ -84,6 +84,14 @@ app and window. The database is opened read-only and the output goes to `data/sc
 keep them by default), so use it to read what each condition keeps and forgets, not to score.
 Never commit the output or quote it.
 
+Then replay it through a condition and read the store after each sleep, and what is recalled
+at the start of each chatbot session (tight budgets, so forgetting has to choose):
+
+```bash
+uv run python -m harness.inspect_memory --condition selfedit \
+    --log data/screenpipe/me.json --days 5 --store-budget 400 --recall-budget 150
+```
+
 ## Adding a memory condition
 
 1. Implement the `MemoryModule` protocol from `memory/base.py` (`observe`, `recall`,
