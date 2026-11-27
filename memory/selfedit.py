@@ -313,4 +313,4 @@ class SelfEditMemory:
         query = "\n".join(f"{e.application} {e.window} {e.summary}" for e in ctx.recent)
         scores = self._relevance.scores(query, [item.text for item in self.items])
         order = sorted(range(len(self.items)), key=lambda i: -scores[i])
-        return truncate_lines([f"- {self.items[i].text}" for i in order], budget_tokens)
+        return truncate_lines([self.items[i].line for i in order], budget_tokens)
