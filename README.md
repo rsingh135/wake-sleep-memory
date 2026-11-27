@@ -65,6 +65,33 @@ The report also splits results by active days of history before each decision (<
 this reads the event logs in `data/raw` (`--data-dir`) for prior sleeps and users' total days.
 Pilot numbers so far are in [`docs/results.md`](docs/results.md).
 
+## Your own screen, as a qualitative check
+
+[screenpipe](https://github.com/screenpipe/screenpipe) records your screen locally into
+`~/.screenpipe/db.sqlite`. `screenpipe.load` turns a stretch of that recording into the same
+event stream the harness replays, so a memory condition can be read on real all-day data:
+
+```bash
+npx -y screenpipe@latest record --disable-audio    # record for a few days first
+uv run python -m screenpipe.load --start 2026-11-28 --end 2026-12-03 --summarize
+```
+
+Consecutive frames of one app and window become one event; chatbot sessions are recognised
+from the URL, app or tab title. `--summarize` sends up to 2,000 characters of on-screen text
+per event to the Anthropic API to write its one-line summary; without it events carry only
+app and window. The database is opened read-only and the output goes to `data/screenpipe/`
+(gitignored). It is one person with inferred labels and no typed queries (screenpipe does not
+keep them by default), so use it to read what each condition keeps and forgets, not to score.
+Never commit the output or quote it.
+
+Then replay it through a condition and read the store after each sleep, and what is recalled
+at the start of each chatbot session (tight budgets, so forgetting has to choose):
+
+```bash
+uv run python -m harness.inspect_memory --condition selfedit \
+    --log data/screenpipe/me.json --days 5 --store-budget 400 --recall-budget 150
+```
+
 ## Adding a memory condition
 
 1. Implement the `MemoryModule` protocol from `memory/base.py` (`observe`, `recall`,

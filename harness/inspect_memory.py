@@ -4,10 +4,19 @@ No decisions are made: events are observed and sleep runs exactly as in the runn
 store is printed after each sleep and at the end, with LLM calls and estimated cost by tag.
 Use it to hand-check a condition's memories and its cost per sleep before a full run.
 
-The output contains dataset text: read it locally, never paste it into commits or issues.
+With ``--recall-budget`` it also prints what the condition would recall at the start of each
+chatbot session (the moments a decision should say yes), from the agent's window before it.
+
+``--log`` replays an exported event log instead of a ProAgentBench participant, e.g. your own
+screen from ``screenpipe.load``.
+
+The output contains dataset or screen text: read it locally, never paste it into commits or
+issues.
 
 Usage:
     uv run python -m harness.inspect_memory --condition selfedit --user p001 --days 3
+    uv run python -m harness.inspect_memory --condition importance \\
+        --log data/screenpipe/me.json --days 5 --store-budget 400 --recall-budget 150
 """
 
 from __future__ import annotations
@@ -20,10 +29,11 @@ from typing import Annotated, Any
 import typer
 
 from harness.llm import LLM, Completion, default_llm
-from harness.runner import RunConfig, _sleeps_before
+from harness.runner import RunConfig, _sleeps_before, finished_history
 from memory.base import DecisionContext, MemoryModule
 from memory.registry import CONDITIONS
 from pab.loader import Event, UserLog, load_all
+from screenpipe.loader import read_log
 
 _EVERYTHING = 10**9
 
@@ -51,17 +61,33 @@ def _dump(log: UserLog, memory: MemoryModule, after: Event) -> str:
 
 
 def snapshots(
-    log: UserLog, memory: MemoryModule, *, days: int, sleep_gap: timedelta, budget: int
+    log: UserLog,
+    memory: MemoryModule,
+    *,
+    days: int,
+    sleep_gap: timedelta,
+    budget: int,
+    recall_budget: int | None = None,
+    window: timedelta = timedelta(minutes=5),
 ) -> list[tuple[str, str]]:
-    """``(label, memory text)`` after each sleep within the first ``days`` days, and at the end."""
+    """``(label, memory text)`` after each sleep within the first ``days`` days, and at the end.
+
+    With ``recall_budget``, also what is recalled when a chatbot session starts: the memory text
+    a decision at that moment would get, given the events that ended in the window before it.
+    """
     keep = set(log.days[:days])
     events = [e for e in log.events if e.day in keep]
     shots: list[tuple[str, str]] = []
     prev: Event | None = None
-    for e in events:
+    for i, e in enumerate(events):
         if prev is not None and _sleeps_before(prev, e, sleep_gap):
             memory.consolidate(e.start, budget)
             shots.append((f"sleep before {e.start:%Y-%m-%d %H:%M}", _dump(log, memory, prev)))
+        if recall_budget is not None and e.is_llm and not (prev and prev.is_llm):
+            recent = finished_history(events[:i], e.start, window)
+            ctx = DecisionContext(log.user_id, e.start, recent)
+            label = f"recall at {e.llm_platform or 'chatbot'} session {e.start:%Y-%m-%d %H:%M}"
+            shots.append((label, memory.recall(ctx, recall_budget)))
         memory.observe(e)
         prev = e
     if prev is not None:
@@ -74,16 +100,38 @@ def main(
     user: Annotated[str | None, typer.Option(help="Participant id (default: first).")] = None,
     days: Annotated[int, typer.Option(help="How many of the user's days to replay.")] = 3,
     data_dir: Annotated[Path, typer.Option()] = Path("data/raw"),
+    log_file: Annotated[
+        Path | None,
+        typer.Option("--log", help="Replay this exported log (screenpipe.load) instead."),
+    ] = None,
     store_budget: Annotated[int, typer.Option(help="Memory store tokens after sleep.")] = 8000,
+    recall_budget: Annotated[
+        int | None,
+        typer.Option(
+            help="Also print what is recalled, in this many tokens, at each chatbot session."
+        ),
+    ] = None,
 ) -> None:
     if condition not in CONDITIONS:
         raise typer.BadParameter(f"unknown condition {condition!r}")
-    logs = load_all(data_dir)
-    log = logs[user or sorted(logs)[0]]
+    if log_file is not None:
+        log = read_log(log_file)
+    else:
+        logs = load_all(data_dir)
+        log = logs[user or sorted(logs)[0]]
     llm = CountingLLM(default_llm())
     memory = CONDITIONS[condition](log.user_id, llm)
-    gap = RunConfig().sleep_gap
-    for label, text in snapshots(log, memory, days=days, sleep_gap=gap, budget=store_budget):
+    cfg = RunConfig()
+    shots = snapshots(
+        log,
+        memory,
+        days=days,
+        sleep_gap=cfg.sleep_gap,
+        budget=store_budget,
+        recall_budget=recall_budget,
+        window=cfg.window,
+    )
+    for label, text in shots:
         typer.echo(f"\n=== {log.user_id} {condition}: {label}\n{text or '(empty)'}")
     typer.echo(f"\nLLM calls ({log.user_id}, first {days} days):")
     for tag, n in sorted(llm.calls.items()):
