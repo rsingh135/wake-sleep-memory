@@ -3,6 +3,71 @@
 Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they contain
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
+## 2026-11-20: baselines on `evidence`, and first B (#6) and C (#7) pilots
+
+Same subset as 2026-11-16 (n=196: 96 fresh, 100 in-window), Haiku 5.5, prompt `evidence`
+for every run. "Default" budgets are recall 2,000 / store 8,000; "tight" are recall 150 /
+store 400, where B's store no longer fits and C's ranking and forgetting decide what stays.
+Deltas are paired with 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero.
+
+| Condition | Acc | False alarm | Said yes | AUROC | Acc, LOUO | Fresh FA | Fresh AUROC | Memory tok/decision |
+|---|---|---|---|---|---|---|---|---|
+| `none` (A0) | 0.592 | 0.337 | 0.429 | 0.604 | 0.582 | 0.102 | 0.606 | 0 |
+| `recency` | 0.582 | 0.490 | 0.571 | 0.630 | 0.597 | 0.224 | 0.625 | 1,916 |
+| `full` | 0.556 | 0.622 | 0.679 | 0.615 | 0.577 | 0.469 | 0.611 | 70,082 |
+| `selfedit` (B) | 0.561 | 0.398 | 0.459 | 0.598 | 0.561 | 0.224 | 0.628 | 898 |
+| `importance` (C) | 0.577 | 0.378 | 0.454 | 0.593 | 0.556 | 0.224 | 0.599 | 900 |
+| `selfedit`, tight | 0.577 | 0.398 | 0.474 | 0.614 | 0.561 | 0.245 | 0.638 | 119 |
+| `importance`, tight | 0.628 | 0.429 | 0.556 | 0.666 | 0.622 | 0.286 | 0.695 | 134 |
+
+Paired deltas:
+
+| Comparison | Accuracy | False alarm | AUROC | Fresh false alarm | Fresh AUROC |
+|---|---|---|---|---|---|
+| `recency` vs A0 | -0.010 [-0.071, +0.051] | **+0.153 [+0.069, +0.242]** | +0.026 [-0.029, +0.082] | **+0.122 [+0.043, +0.224]** | +0.020 [-0.077, +0.119] |
+| `full` vs A0 | -0.036 [-0.112, +0.041] | **+0.286 [+0.174, +0.389]** | +0.011 [-0.047, +0.068] | **+0.367 [+0.220, +0.511]** | +0.005 [-0.103, +0.113] |
+| B vs A0 | -0.031 [-0.092, +0.031] | +0.061 [-0.023, +0.147] | -0.006 [-0.055, +0.044] | +0.122 [+0.000, +0.239] | +0.022 [-0.060, +0.115] |
+| C vs A0 | -0.015 [-0.082, +0.056] | +0.041 [-0.053, +0.137] | -0.011 [-0.057, +0.041] | +0.122 [+0.000, +0.244] | -0.007 [-0.089, +0.087] |
+| C vs B | +0.015 [-0.031, +0.061] | -0.020 [-0.082, +0.035] | -0.005 [-0.038, +0.033] | +0.000 [-0.088, +0.085] | -0.029 [-0.081, +0.027] |
+| B tight vs A0 | -0.015 [-0.082, +0.051] | +0.061 [-0.022, +0.153] | +0.010 [-0.046, +0.065] | **+0.143 [+0.024, +0.250]** | +0.033 [-0.058, +0.133] |
+| C tight vs A0 | +0.036 [-0.031, +0.097] | +0.092 [+0.000, +0.178] | **+0.062 [+0.010, +0.112]** | **+0.184 [+0.068, +0.312]** | **+0.090 [+0.013, +0.173]** |
+| C tight vs B tight | +0.051 [-0.015, +0.117] | +0.031 [-0.060, +0.118] | **+0.052 [+0.002, +0.106]** | +0.041 [-0.083, +0.167] | +0.057 [-0.037, +0.146] |
+
+Memory-call cost for the four B/C runs together: extraction $0.91 (1,232 calls, Haiku),
+sleep rewrite $2.70 (224 calls, Sonnet), importance scoring $0.37 (167 calls, Sonnet);
+decisions $0.28. `evaluation/report.py` still counts decision calls only.
+
+Takeaways:
+
+- **The yes-bias of raw history survives the `evidence` prompt.** `full` adds 29 points of
+  false alarms (37 on fresh decisions) and no ranking gain; `recency` adds 15. The `evidence`
+  prompt lowered every condition's yes-rate but did not remove memory's push toward yes.
+- **Distilled memory (B, C) halves that bias**, at 900 tokens per decision instead of 70k,
+  but at default budgets neither beats A0 on anything. That is expected for C: B's store
+  stays around 900 tokens, under both budgets, so nothing is ever forgotten or cut and C's
+  ranking only reorders the same lines. C vs B at default budgets is a null comparison.
+- **When the budget binds, importance ranking is the only condition so far that improves
+  ranking over A0**: AUROC +0.062 overall and +0.090 on fresh decisions (both CIs exclude
+  zero), and +0.052 over B at the same tight budget (CI barely excludes zero). Same-budget B
+  gains nothing over A0. This is the effect the project is about, but treat it as a pilot:
+  n=196, one budget setting, several comparisons, and the C-vs-B interval nearly touches
+  zero.
+- **C tight also says yes more** (0.556 vs 0.429) and raises fresh false alarms 18 points, so
+  its raw accuracy gain (+3.6, CI spans zero) mixes better ranking with a looser cut. The
+  LOUO-threshold accuracy (+4.1, CI spans zero) is the fairer read.
+- Token counts in this log come from `approx_tokens`, which undercounts Chinese text: `full`
+  is billed about 285k input tokens per decision, not 70k. Budgets are therefore looser in
+  real tokens than their nominal values.
+- These runs predate two changes, so rerunning them will not reproduce the numbers exactly:
+  the causality fix (#32, 4 of 1,586 decisions), and a B/C budget fix made after the pilot:
+  a memory's cost now includes its `- ` prefix, as the recall text is counted. Before it, C
+  could pick a set of memories that fit the budget and then lose the last one when rendered,
+  which matters most at the tight budget.
+
+Next: rerun tight B/C at n≈600 to confirm the AUROC gain, sweep the budget (e.g. 75/200,
+150/400, 300/800) to see where the gap opens and closes, and run the four C ablations at the
+tight budget to see which signal does the work.
+
 ## 2026-11-20: the fixed eval set for final runs (#15)
 
 `subsample_eval` gave every user the same quota, so quota that a small user could not fill
