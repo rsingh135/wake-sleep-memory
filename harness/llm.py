@@ -3,6 +3,10 @@
 Every condition goes through this, so model, effort and output format are held constant and
 reruns are free: a request identical to an earlier one is served from the cache. The cache key
 covers the full request, so changing a prompt or model invalidates exactly what it should.
+
+``converse`` is the multi-turn variant for tool-use loops (Condition A's memory tool): one call
+per assistant turn, keyed on the whole conversation so far, so a replayed loop is served turn
+by turn from the cache as long as the tool results come out the same.
 """
 
 from __future__ import annotations
@@ -54,6 +58,16 @@ class Completion(BaseModel):
     from_cache: bool = False
 
 
+class Turn(BaseModel):
+    """One assistant turn of a tool-use conversation, its blocks as plain API dicts."""
+
+    content: list[dict[str, Any]]
+    model: str
+    usage: Usage
+    stop_reason: str | None = None
+    from_cache: bool = False
+
+
 class LLM(Protocol):
     def complete(
         self,
@@ -82,12 +96,12 @@ class ResponseCache:
         self._db.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, value TEXT)")
         self._lock = threading.Lock()
 
-    def get(self, key: str) -> Completion | None:
+    def get[M: BaseModel](self, key: str, kind: type[M] = Completion) -> M | None:
         with self._lock:
             row = self._db.execute("SELECT value FROM cache WHERE key = ?", (key,)).fetchone()
-        return Completion.model_validate_json(row[0]) if row else None
+        return kind.model_validate_json(row[0]) if row else None
 
-    def put(self, key: str, completion: Completion) -> None:
+    def put(self, key: str, completion: Completion | Turn) -> None:
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO cache VALUES (?, ?)", (key, completion.model_dump_json())
@@ -103,7 +117,7 @@ class CostLog:
         self.path = path
         self._lock = threading.Lock()
 
-    def record(self, completion: Completion, tag: str) -> None:
+    def record(self, completion: Completion | Turn, tag: str) -> None:
         row = {
             "at": datetime.now(UTC).isoformat(),
             "tag": tag,
@@ -181,6 +195,56 @@ class AnthropicLLM:
         if response.stop_reason == "end_turn":
             self._cache.put(key, completion)
         return completion
+
+    def converse(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int = 4096,
+        effort: str | None = None,
+        tag: str = "",
+    ) -> Turn:
+        """One turn of a client-side tool loop: the caller runs the tools in ``content``.
+
+        Blocks come back as plain dicts (thinking blocks included) so the caller can pass them
+        back unchanged as the next assistant message.
+        """
+        params: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": messages,
+            "tools": tools,
+        }
+        if effort:
+            params["output_config"] = {"effort": effort}
+
+        # Wrapped so a turn can never be mistaken for a ``complete`` entry with the same body.
+        key = request_key({"turn": params})
+        if hit := self._cache.get(key, Turn):
+            return hit.model_copy(update={"from_cache": True})
+
+        response = self._client.messages.create(**params)
+        u = response.usage
+        turn = Turn(
+            content=[b.to_dict(mode="json", exclude_none=True) for b in response.content],
+            model=model,
+            stop_reason=response.stop_reason,
+            usage=Usage(
+                input_tokens=u.input_tokens,
+                output_tokens=u.output_tokens,
+                cache_read_input_tokens=u.cache_read_input_tokens or 0,
+                cache_creation_input_tokens=u.cache_creation_input_tokens or 0,
+            ),
+        )
+        self._cost.record(turn, tag)
+        # A tool-use turn is as reproducible as a final one given the same history.
+        if response.stop_reason in ("end_turn", "tool_use"):
+            self._cache.put(key, turn)
+        return turn
 
 
 class MissingCredentialsError(RuntimeError):

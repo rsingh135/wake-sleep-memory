@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
+
+from anthropic.types import TextBlock, ToolUseBlock
 
 from harness.llm import Completion, Usage
 from memory.base import DecisionContext
@@ -75,5 +78,39 @@ class FakeAnthropicClient:
                 output_tokens=20,
                 cache_read_input_tokens=0,
                 cache_creation_input_tokens=0,
+            ),
+        )
+
+
+def tool_use(block_id: str, **command: Any) -> ToolUseBlock:
+    """A memory-tool call as the SDK returns it."""
+    return ToolUseBlock(type="tool_use", id=block_id, name="memory", input=command)
+
+
+class ScriptedAnthropicClient:
+    """``client.messages.create`` serving queued ``(blocks, stop_reason)`` turns to tool-use
+    requests; requests without tools (and tool requests once the queue is empty) get a text
+    reply that ends the turn. Records a deep copy of every request."""
+
+    def __init__(self, turns: list[tuple[list[Any], str]] | None = None, text: str = "{}"):
+        self.turns = list(turns or [])
+        self.text = text
+        self.requests: list[dict[str, Any]] = []
+        self.messages = SimpleNamespace(create=self._create)
+
+    def _create(self, **params: Any) -> Any:
+        self.requests.append(copy.deepcopy(params))
+        if "tools" in params and self.turns:
+            content, stop_reason = self.turns.pop(0)
+        else:
+            content, stop_reason = [TextBlock(type="text", text=self.text)], "end_turn"
+        return SimpleNamespace(
+            content=content,
+            stop_reason=stop_reason,
+            usage=SimpleNamespace(
+                input_tokens=1000,
+                output_tokens=200,
+                cache_read_input_tokens=None,
+                cache_creation_input_tokens=None,
             ),
         )
