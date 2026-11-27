@@ -8,7 +8,12 @@ Each item gets three signals in [0, 1]:
   repeats within a day (a habit seen on five days beats one seen five times in an hour).
 * **Recency**: exponential decay since the item last gained evidence.
 
-Importance is a weighted mix of the first two. Recall ranks items by
+Importance is a weighted mix of the first two. An optional fourth signal, **usage**
+(``w_usage``, off by default), is how often recalling the item was followed by the person
+actually starting a chatbot session: the smoothed hit rate ``(hits + 1) / (recalls + 2)``, so
+an item never recalled sits at 0.5, one that keeps preceding real requests rises, and one that
+is recalled often with nothing following falls. With usage on, a hit also counts as fresh
+evidence for recency. Recall ranks items by
 ``relevance x importance x recency`` and fills the token budget in that order. Forgetting
 evicts the lowest *value per token* (importance x recency, divided by length) until the store
 fits its budget, so one long, low-value note goes before several short, useful ones.
@@ -35,6 +40,7 @@ from memory.relevance import Relevance
 class ImportanceConfig(BaseModel):
     w_llm: float = 0.6
     w_behavior: float = 0.4
+    w_usage: float = 0.0  # weight of the recall-outcome signal; 0 leaves it out
     recency_half_life_days: float = 7.0
     evidence_scale: float = 3.0  # behavioral signal reaches ~0.63 at this much evidence
     floor: float = 0.1
@@ -45,7 +51,10 @@ def _floored(x: float, floor: float) -> float:
 
 
 def recency(item: MemoryItem, now: datetime, cfg: ImportanceConfig) -> float:
-    age_days = max(0.0, (now - item.last_supported).total_seconds() / 86400)
+    last = item.last_supported
+    if cfg.w_usage > 0 and item.last_hit is not None:
+        last = max(last, item.last_hit)
+    age_days = max(0.0, (now - last).total_seconds() / 86400)
     return 0.5 ** (age_days / cfg.recency_half_life_days)
 
 
@@ -55,11 +64,18 @@ def behavior(item: MemoryItem, cfg: ImportanceConfig) -> float:
     return 1 - math.exp(-evidence / cfg.evidence_scale)
 
 
+def usage(item: MemoryItem) -> float:
+    """Smoothed share of this item's recalls that were followed by a chatbot session."""
+    return (item.hits + 1) / (item.recalls + 2)
+
+
 def importance(item: MemoryItem, cfg: ImportanceConfig) -> float:
-    """Weighted mix of LLM and behavioral importance; behavior alone until the LLM has scored."""
+    """Weighted mix of the importance signals; the LLM's is left out until it has scored."""
     parts = [(cfg.w_behavior, behavior(item, cfg))]
     if item.importance is not None:
         parts.append((cfg.w_llm, item.importance))
+    if cfg.w_usage > 0:
+        parts.append((cfg.w_usage, usage(item)))
     total = sum(w for w, _ in parts)
     if total == 0:
         return 0.0

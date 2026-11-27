@@ -3,6 +3,82 @@
 Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they contain
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
+
+## 2026-11-27: did forgetting ever run? and the plan for the final runs (#12)
+
+### Store size against budget, from the pilot's cached calls
+
+The 2026-11-20 B and C pilots were replayed from the response cache alone (no API calls),
+recording the store at every sleep: 94 sleeps over the 7 users, covering 95 to 100% of each
+user's events. Token counts use the pilot's accounting.
+
+| User | Sleeps | Store after first third of sleeps (median) | After last third | Peak |
+|---|---|---|---|---|
+| p001 | 25 | 652 | 2,104 | 2,763 |
+| p002 | 13 | 438 | 950 | 1,041 |
+| p004 | 7 | 101 | 251 | 254 |
+| p005 | 8 | 116 | 1,048 | 1,120 |
+| p006 | 11 | 166 | 633 | 716 |
+| p013 | 14 | 134 | 432 | 468 |
+| p017 | 16 | 184 | 1,246 | 1,397 |
+
+| Store budget | Condition | Sleeps where the rewrite came back over budget | Memories cut to fit | Users affected |
+|---|---|---|---|---|
+| 8,000 | B and C | 0 of 94 | 0 | 0 of 7 |
+| 400 | B | 46 of 91 | 117 | 5 of 7 |
+| 400 | C | 42 of 91 | 67 | 5 of 7 |
+
+- **At the default budget forgetting never ran.** No store came near 8,000 tokens (largest
+  2,975 before a sleep), nothing was ever cut, and B's and C's stores are the same size at every sleep. Those runs
+  compare recall ordering only, on a store small enough to recall almost whole.
+- **The store grows steadily and does not level off**: about 30 to 140 tokens per sleep,
+  depending on the user. At that rate an 8,000-token store fills after roughly 60 to 240
+  sleeps, months of use; the benchmark gives each user 7 to 25. So the data is too short for
+  a realistic budget to bind, and a small budget stands in for a long history: what matters is
+  the budget relative to what the user's history would fill, not its absolute size.
+- **At 400 tokens the budget binds for 5 of 7 users**, at about half their sleeps, and the
+  policy decides one to three memories per sleep out of a store of 4 to 9. p004 and p013
+  never reach 400, so they cannot show a forgetting effect at that budget.
+- **The sleep rewrite does most of the forgetting, in B and C alike.** It is told the budget
+  and compresses to near it; the forgetting policy only handles what is left over. C's rewrites
+  overshoot less often, so its policy cut fewer memories than B's tail-drop (67 vs 117).
+- The pilot ran B's prompts as they were before the "keep the activity's language" change
+  (the cache only matches that version), so the merged B and C differ slightly from the piloted
+  ones. Another reason the final runs, not the pilot, are the result.
+
+`harness.run` now prints and records these counts for every B or C run (`memory_stats` in
+`config.json`: sleeps, sleeps over budget, memories cut, peak store), so a null result at a
+budget that never bound can be told apart from a real one.
+
+### Run plan, fixed before any final run
+
+Written before running anything on the final set, so the budget and the comparisons are not
+chosen after seeing results.
+
+- **Decisions:** the main set, fingerprint `2082d12d8b8f` (7 users, 1,994 decisions).
+- **Budgets (store / recall):** 200 / 75, 400 / 150, 800 / 300, 1,600 / 600, and 8,000 / 2,000
+  as the never-binding reference. Recall is 3/8 of the store throughout, the pilot's ratio.
+  From the table above, the budget binds for all 7 users at 200, 5 at 400, 4 at 800, 1 at
+  1,600.
+- **Primary comparison (one):** C (`importance`) vs B (`selfedit`) at 400 / 150, AUROC, on all
+  decisions and on fresh ones, paired bootstrap. This is the pilot's claim, tested once on
+  new decisions. Reported also on the decisions that were not in the pilot's 196, and with the
+  per-user deltas (7 users: a gain carried by one or two is not a result).
+- **Secondary, labelled exploratory:** C and B vs `none` at each budget; false-alarm rate and
+  leave-one-user-out accuracy; the curve of C minus B across the five budgets (the prediction
+  is a gap that opens as the budget tightens and closes at 8,000).
+- **Ablations, at 400 / 150 only:** `importance-llm-only`, `importance-no-llm`,
+  `importance-recall-only`, `importance-forget-only`, and `importance-usage` (C plus the
+  recall-outcome signal: memories whose recall was followed by a real chatbot session rank
+  up). Each against C.
+- **Baselines:** `recency` at each budget's recall size; RAG, knowledge-graph priors and
+  Generative Agents at 400 / 150 and the reference once their PRs land.
+- **Not changed after the fact:** weights in `ImportanceConfig`, the recency half-life, the
+  hit horizon (5 minutes) and `w_usage` (0.5) are fixed at their current values. They were
+  never tuned on data.
+- **Cost estimate:** B about $1.60 and C about $2.10 per budget (memory calls are not shared
+  across store budgets), so about $19 for the sweep and about $10 for the five ablations.
+
 ## 2026-11-20: baselines on `evidence`, and first B (#6) and C (#7) pilots
 
 Same subset as 2026-11-16 (n=196: 96 fresh, 100 in-window), Haiku 5.5, prompt `evidence`

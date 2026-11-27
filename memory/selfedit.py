@@ -124,6 +124,9 @@ class SelfEditMemory:
         self._edited: set[str] = set()  # ids added or changed since the last sleep
         # Unusable or cut-off LLM replies, by step, so pilots can report them.
         self.failures: Counter[str] = Counter()
+        # How often the budget actually bound: sleeps, rewrites that came back over budget, and
+        # items then cut to fit. If these stay at zero, forgetting was never exercised.
+        self.stats: Counter[str] = Counter()
 
     @property
     def store_tokens(self) -> int:
@@ -212,6 +215,8 @@ class SelfEditMemory:
 
     def consolidate(self, now: datetime, budget_tokens: int) -> None:
         self._extract()
+        self.stats["sleeps"] += 1
+        self.stats["peak_store_tokens"] = max(self.stats["peak_store_tokens"], self.store_tokens)
         if not self.items or (not self._changed and self.store_tokens <= budget_tokens):
             return  # nothing to rewrite: skip the call instead of re-billing the same store
         completion = self._llm.complete(
@@ -254,7 +259,10 @@ class SelfEditMemory:
             self.failures["sleep"] += 1
         self._changed = False
         self._edited.clear()
+        before = len(self.items)
+        self.stats["sleeps_over_budget"] += self.store_tokens > budget_tokens
         self._fit(budget_tokens)
+        self.stats["items_cut"] += before - len(self.items)
 
     def _carry(self, text: str, sources: list[MemoryItem], now: datetime) -> MemoryItem:
         """The rewritten memory, with the evidence of the items it came from."""
@@ -276,6 +284,8 @@ class SelfEditMemory:
             support=sum(s.support for s in sources),
             days=sorted({d for s in sources for d in s.days}),
             recalls=sum(s.recalls for s in sources),
+            hits=sum(s.hits for s in sources),
+            last_hit=max((s.last_hit for s in sources if s.last_hit), default=None),
         )
 
     @staticmethod

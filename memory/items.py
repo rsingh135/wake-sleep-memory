@@ -24,6 +24,8 @@ class MemoryItem(BaseModel):
     support: int = 1  # observations that added evidence for it
     days: list[str] = Field(default_factory=list)  # distinct days with evidence, "YYYY-MM-DD"
     recalls: int = 0  # times it was put in a decision prompt
+    hits: int = 0  # recalls that were followed by the user starting a chatbot session
+    last_hit: datetime | None = None
     importance: float | None = None  # LLM-judged, 0..1; None until scored at sleep
 
     @property

@@ -32,6 +32,10 @@ CONDITIONS: dict[str, MemoryFactory] = {
     "importance-recall-only": lambda user_id, llm: RankedMemory(
         llm, name="importance-recall-only", rank_forget=False
     ),
+    # C plus the recall-outcome signal: memories whose recall preceded real requests rank up.
+    "importance-usage": lambda user_id, llm: RankedMemory(
+        llm, name="importance-usage", config=ImportanceConfig(w_usage=0.5)
+    ),
     "importance-forget-only": lambda user_id, llm: RankedMemory(
         llm, name="importance-forget-only", rank_recall=False
     ),
