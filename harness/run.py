@@ -7,6 +7,8 @@ Usage:
 from __future__ import annotations
 
 import json
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated
 
@@ -16,6 +18,7 @@ from evaluation.report import format_report, read_history, read_strata, summariz
 from harness.agent import VARIANTS
 from harness.llm import default_llm
 from harness.runner import RunConfig, run_condition, write_records
+from memory.base import MemoryModule
 from memory.registry import CONDITIONS
 from pab.label_intents import read_labels
 from pab.loader import load_all
@@ -51,7 +54,14 @@ def main(
         recall_budget=recall_budget, store_budget=store_budget, prompt_variant=prompt_variant
     )
     factory = CONDITIONS[condition]
-    records = run_condition(logs, chosen, lambda u: factory(u, llm), llm, cfg, workers)
+    memories: dict[str, MemoryModule] = {}
+
+    def make_memory(user: str) -> MemoryModule:
+        memories[user] = factory(user, llm)
+        return memories[user]
+
+    records = run_condition(logs, chosen, make_memory, llm, cfg, workers)
+    failures = memory_failures(memories.values())
 
     out = Path("runs") / (name or condition) / "decisions.jsonl"
     write_records(records, out)
@@ -62,6 +72,7 @@ def main(
                 "n": n,
                 "samples": str(samples),
                 "samples_fingerprint": fingerprint(chosen),
+                "memory_failures": failures,
                 **cfg.model_dump(mode="json"),
             },
             indent=2,
@@ -71,7 +82,17 @@ def main(
     typer.echo(
         format_report(summarize(records, read_labels(labels), read_strata(samples), history))
     )
+    if failures:
+        typer.echo(f"memory failures (unusable or cut-off LLM replies): {failures}")
     typer.echo(f"records -> {out}  (decision set {fingerprint(chosen)})")
+
+
+def memory_failures(memories: Iterable[MemoryModule]) -> dict[str, int]:
+    """Sum the ``failures`` counters that LLM-backed memory modules keep, by step."""
+    total: Counter[str] = Counter()
+    for memory in memories:
+        total.update(getattr(memory, "failures", None) or {})
+    return dict(sorted(total.items()))
 
 
 if __name__ == "__main__":
