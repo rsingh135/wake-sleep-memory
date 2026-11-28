@@ -50,6 +50,17 @@ uv run python -m pab.label_intents   # needs Anthropic credentials
 uv run python -m harness.run --condition none --n 200 --name a0-pilot
 ```
 
+Always-on scoring: a decision at every moment of the scored days (the real mix, about 18%
+help-seeking onsets on the main set) instead of the balanced sample, then how well the agent
+does when it may only interrupt so many times a day:
+
+```bash
+uv run python -m pab.always_on                       # -> data/samples/always_on.jsonl
+uv run python -m harness.run --condition evict-scored --name scored-always-on \
+    --samples data/samples/always_on.jsonl --store-budget 400 --recall-budget 150
+uv run python -m evaluation.always_on runs/scored-always-on
+```
+
 Sleep as a background job that shares the store with wake (the store keeps a version per note;
 `overwrite`, `validate` and `invalidate` are the ways its result is committed, see `memory/cache.py`):
 

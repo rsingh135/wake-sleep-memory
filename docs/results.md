@@ -82,6 +82,13 @@ chosen after seeing results.
   in use, lost writes and recalls, aborted evictions, commits left over budget, replans, and
   the decision metrics of `validate` and `invalidate` against `overwrite`. With sleeps only at day boundaries the
   protocols cannot differ, so the interval is part of the condition.
+- **Always-on stream (added 2026-11-28, before any run):** every decision point of the scored
+  days, 10,965 decisions with 1,949 onsets (17.8%) over 50 user-days, fingerprint
+  `b61ad42e5a30`. Scored by `evaluation.always_on`: average precision, and precision and
+  recall at 2, 5, 10, 20 and 40 alerts per active day (10-minute cooldown, an alert may lead
+  the onset by 2 minutes, each user's threshold fit on the other users). Recalls happen at
+  every one of these decisions, so recall counts are dense here and thin on the balanced set.
+  Warm-up days still have no decisions and so no recalls.
 - **Baselines:** `recency` at each budget's recall size; RAG, knowledge-graph priors and
   Generative Agents at 400 / 150 and the reference once their PRs land.
 - **Not changed after the fact:** weights in `ImportanceConfig`, the recency half-life, and
