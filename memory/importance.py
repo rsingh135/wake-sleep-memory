@@ -8,12 +8,11 @@ Each item gets three signals in [0, 1]:
   repeats within a day (a habit seen on five days beats one seen five times in an hour).
 * **Recency**: exponential decay since the item last gained evidence.
 
-Importance is a weighted mix of the first two. An optional fourth signal, **usage**
-(``w_usage``, off by default), is how often recalling the item was followed by the person
-actually starting a chatbot session: the smoothed hit rate ``(hits + 1) / (recalls + 2)``, so
-an item never recalled sits at 0.5, one that keeps preceding real requests rises, and one that
-is recalled often with nothing following falls. With usage on, a hit also counts as fresh
-evidence for recency. Recall ranks items by
+Importance is a weighted mix of the first two. An optional fourth signal, **recall frequency**
+(``w_recall``, off by default), is how often the item was retrieved into a decision: a plain
+count, saturating at ``recall_scale``, so a memory the agent keeps using gains importance and
+one it never uses does not. With it on, a recall also counts as an access for recency, as in a
+least-recently-used cache. Recall ranks items by
 ``relevance x importance x recency`` and fills the token budget in that order. Forgetting
 evicts the lowest *value per token* (importance x recency, divided by length) until the store
 fits its budget, so one long, low-value note goes before several short, useful ones.
@@ -40,7 +39,8 @@ from memory.relevance import Relevance
 class ImportanceConfig(BaseModel):
     w_llm: float = 0.6
     w_behavior: float = 0.4
-    w_usage: float = 0.0  # weight of the recall-outcome signal; 0 leaves it out
+    w_recall: float = 0.0  # weight of the recall-frequency signal; 0 leaves it out
+    recall_scale: float = 5.0  # recall signal reaches ~0.63 at this many recalls
     recency_half_life_days: float = 7.0
     evidence_scale: float = 3.0  # behavioral signal reaches ~0.63 at this much evidence
     floor: float = 0.1
@@ -51,9 +51,7 @@ def _floored(x: float, floor: float) -> float:
 
 
 def recency(item: MemoryItem, now: datetime, cfg: ImportanceConfig) -> float:
-    last = item.last_supported
-    if cfg.w_usage > 0 and item.last_hit is not None:
-        last = max(last, item.last_hit)
+    last = item.last_access if cfg.w_recall > 0 else item.last_supported
     age_days = max(0.0, (now - last).total_seconds() / 86400)
     return 0.5 ** (age_days / cfg.recency_half_life_days)
 
@@ -64,9 +62,9 @@ def behavior(item: MemoryItem, cfg: ImportanceConfig) -> float:
     return 1 - math.exp(-evidence / cfg.evidence_scale)
 
 
-def usage(item: MemoryItem) -> float:
-    """Smoothed share of this item's recalls that were followed by a chatbot session."""
-    return (item.hits + 1) / (item.recalls + 2)
+def recall_frequency(item: MemoryItem, cfg: ImportanceConfig) -> float:
+    """How often the item was retrieved into a decision, saturating towards 1."""
+    return 1 - math.exp(-item.recalls / cfg.recall_scale)
 
 
 def importance(item: MemoryItem, cfg: ImportanceConfig) -> float:
@@ -74,8 +72,8 @@ def importance(item: MemoryItem, cfg: ImportanceConfig) -> float:
     parts = [(cfg.w_behavior, behavior(item, cfg))]
     if item.importance is not None:
         parts.append((cfg.w_llm, item.importance))
-    if cfg.w_usage > 0:
-        parts.append((cfg.w_usage, usage(item)))
+    if cfg.w_recall > 0:
+        parts.append((cfg.w_recall, recall_frequency(item, cfg)))
     total = sum(w for w, _ in parts)
     if total == 0:
         return 0.0

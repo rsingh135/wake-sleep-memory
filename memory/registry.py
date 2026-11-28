@@ -7,6 +7,7 @@ from collections.abc import Callable
 from harness.llm import LLM
 from memory.base import MemoryModule, NoMemory
 from memory.baselines.recency import RecencyMemory
+from memory.cache import CacheMemory
 from memory.importance import ImportanceConfig
 from memory.ranked import RankedMemory
 from memory.selfedit import SelfEditMemory
@@ -32,11 +33,16 @@ CONDITIONS: dict[str, MemoryFactory] = {
     "importance-recall-only": lambda user_id, llm: RankedMemory(
         llm, name="importance-recall-only", rank_forget=False
     ),
-    # C plus the recall-outcome signal: memories whose recall preceded real requests rank up.
-    "importance-usage": lambda user_id, llm: RankedMemory(
-        llm, name="importance-usage", config=ImportanceConfig(w_usage=0.5)
-    ),
     "importance-forget-only": lambda user_id, llm: RankedMemory(
         llm, name="importance-forget-only", rank_recall=False
+    ),
+    # One store, eviction policy the only thing that forgets (no sleep rewrite).
+    "evict-oldest": lambda user_id, llm: CacheMemory(llm, policy="oldest"),
+    "evict-lru": lambda user_id, llm: CacheMemory(llm, policy="lru"),
+    "evict-lfu": lambda user_id, llm: CacheMemory(llm, policy="lfu"),
+    "evict-scored": lambda user_id, llm: CacheMemory(llm, policy="scored"),
+    # Ablation: the scored policy without recall frequency (importance x recency only).
+    "evict-scored-no-recall": lambda user_id, llm: CacheMemory(
+        llm, policy="scored", name="evict-scored-no-recall", config=ImportanceConfig()
     ),
 }

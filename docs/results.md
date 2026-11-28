@@ -68,16 +68,22 @@ chosen after seeing results.
   leave-one-user-out accuracy; the curve of C minus B across the five budgets (the prediction
   is a gap that opens as the budget tightens and closes at 8,000).
 - **Ablations, at 400 / 150 only:** `importance-llm-only`, `importance-no-llm`,
-  `importance-recall-only`, `importance-forget-only`, and `importance-usage` (C plus the
-  recall-outcome signal: memories whose recall was followed by a real chatbot session rank
-  up). Each against C.
+  `importance-recall-only`, `importance-forget-only`. Each against C.
+- **Eviction policies on one store (added 2026-11-28, before any run):** `evict-oldest`,
+  `evict-lru`, `evict-lfu`, `evict-scored` and `evict-scored-no-recall` at each binding
+  budget. These share B's wake extraction and have no sleep rewrite, so the policy is the only
+  thing that forgets; `selfedit` is the "LLM summarises to fit" baseline beside them. Primary
+  comparison for this family: `evict-scored` vs `evict-lru` at 400 / 150, AUROC, all and fresh
+  decisions. The recall-outcome signal (`importance-usage`) was dropped for a plain recall
+  count before it was ever run.
 - **Baselines:** `recency` at each budget's recall size; RAG, knowledge-graph priors and
   Generative Agents at 400 / 150 and the reference once their PRs land.
-- **Not changed after the fact:** weights in `ImportanceConfig`, the recency half-life, the
-  hit horizon (5 minutes) and `w_usage` (0.5) are fixed at their current values. They were
-  never tuned on data.
+- **Not changed after the fact:** weights in `ImportanceConfig`, the recency half-life, and
+  the scored policy's recall weight (1.0) and recall scale (5) are fixed at their current
+  values. They were never tuned on data.
 - **Cost estimate:** B about $1.60 and C about $2.10 per budget (memory calls are not shared
-  across store budgets), so about $19 for the sweep and about $10 for the five ablations.
+  across store budgets), so about $19 for the sweep and about $8 for the four ablations. The eviction-policy runs
+  are not costed yet.
 
 ## 2026-11-20: baselines on `evidence`, and first B (#6) and C (#7) pilots
 

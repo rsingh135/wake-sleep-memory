@@ -10,7 +10,6 @@ from memory.base import approx_tokens
 from memory.importance import ImportanceConfig
 from memory.ranked import RankedMemory
 from memory.registry import CONDITIONS
-from pab.loader import Event
 from tests.test_selfedit import T0, ScriptedLLM, ctx_for, ev, ops, rewrite
 
 
@@ -161,10 +160,6 @@ def test_unscored_items_are_reported_as_a_failure() -> None:
     assert memory.failures["importance"] == 1
 
 
-def _chat(i: int) -> Event:
-    return ev(i).model_copy(update={"is_llm": True, "llm_platform": "ChatGPT"})
-
-
 def _two_habits(**kw: Any) -> RankedMemory:
     a, b = "drafts in WPS then asks AI to polish", "drafts in WPS and asks AI to translate"
     llm = ImportanceLLM(
@@ -175,68 +170,58 @@ def _two_habits(**kw: Any) -> RankedMemory:
     return _filled(llm, [a, b], **kw)
 
 
-def test_a_recall_followed_by_a_chatbot_session_is_a_hit() -> None:
+def test_a_recall_is_counted_on_the_items_shown_and_only_those() -> None:
     memory = _two_habits()
     a, b = memory.items
-    one = approx_tokens(a.line) + 1
     ctx = ctx_for(ev(10, app="wps.exe", summary="drafts in WPS then asks AI to polish"))
-    assert memory.recall(ctx, budget_tokens=one) == a.line  # only a is shown
-    memory.observe(ev(11))  # ordinary work inside the horizon decides nothing yet
-    assert (a.recalls, a.hits) == (1, 0)
-    memory.observe(_chat(12))
-    assert (a.recalls, a.hits, a.last_hit) == (1, 1, _chat(12).start)
-    assert (b.recalls, b.hits) == (0, 0)
-    memory.observe(_chat(13))  # settled once: a later session adds nothing
-    assert a.hits == 1
+    assert memory.recall(ctx, budget_tokens=approx_tokens(a.line) + 1) == a.line
+    assert (a.recalls, a.last_recalled) == (1, ctx.time)
+    assert (b.recalls, b.last_recalled) == (0, None)
+    assert a.last_access == ctx.time and b.last_access == b.last_supported
 
 
-def test_a_recall_with_no_session_inside_the_horizon_is_not_a_hit() -> None:
-    memory = _two_habits()
-    a, _ = memory.items
-    ctx = ctx_for(ev(10, app="wps.exe", summary="drafts in WPS then asks AI to polish"))
-    memory.recall(ctx, budget_tokens=approx_tokens(a.line) + 1)
-    memory.observe(_chat(10 + 6))  # ev(10) ends its window at +50s; 6 minutes later is too late
-    assert (a.recalls, a.hits, a.last_hit) == (1, 0, None)
-    # A session that started before the recall is not an outcome of it either.
-    ctx = ctx_for(ev(30, app="wps.exe", summary="drafts in WPS then asks AI to polish"))
-    memory.recall(ctx, budget_tokens=approx_tokens(a.line) + 1)
-    memory.observe(_chat(29))
-    assert a.hits == 0
-
-
-def test_usage_moves_ranking_only_when_weighted() -> None:
-    from memory.importance import importance, recency, usage
+def test_recall_frequency_moves_ranking_only_when_weighted() -> None:
+    from memory.importance import importance, recall_frequency, recency
 
     memory = _two_habits()
     a, b = memory.items
-    a.recalls, a.hits = 6, 6
-    b.recalls, b.hits = 6, 0
-    assert usage(a) == 7 / 8 and usage(b) == 1 / 8
-    off, on = ImportanceConfig(), ImportanceConfig(w_usage=0.5)
+    off, on = ImportanceConfig(), ImportanceConfig(w_recall=1.0)
+    a.recalls = 6
+    assert recall_frequency(b, on) == 0.0 < recall_frequency(a, on) < 1.0
     assert importance(a, off) == importance(b, off)
     assert importance(a, on) > importance(b, on)
-    # A hit counts as fresh evidence for recency, but only with usage on.
-    a.last_hit = a.last_supported + timedelta(days=7)
-    now = a.last_hit
+    # A recall counts as an access for recency, but only with the recall signal on.
+    a.last_recalled = a.last_supported + timedelta(days=7)
+    now = a.last_recalled
     assert recency(a, now, on) == 1.0 and recency(a, now, off) == 0.5
 
-    assert CONDITIONS["importance-usage"]("u", memory._llm).config.w_usage == 0.5
-    assert CONDITIONS["importance"]("u", memory._llm).config.w_usage == 0.0
 
-
-def test_hits_survive_a_sleep_that_merges_items() -> None:
+def test_recall_counts_survive_a_sleep_that_merges_items() -> None:
     memory = _two_habits()
     a, b = memory.items
-    a.recalls, a.hits, a.last_hit = 3, 2, T0 + timedelta(hours=13)
-    b.recalls, b.hits = 1, 1
+    a.recalls, a.last_recalled = 3, T0 + timedelta(hours=13)
+    b.recalls = 1
     merged = "drafts in WPS then asks AI to polish or translate"
     memory._llm.queues["selfedit_extract"].append(ops(("ADD", "", "uses Excel")))
     memory._llm.queues["selfedit_sleep"].append(rewrite((merged, [a.id, b.id])))
     memory.observe(ev(40))
     memory.consolidate(T0 + timedelta(hours=36), budget_tokens=8000)
     (item,) = memory.items
-    assert (item.text, item.recalls, item.hits) == (merged, 4, 3)
-    assert item.last_hit == T0 + timedelta(hours=13)
+    assert (item.text, item.recalls) == (merged, 4)
+    assert item.last_recalled == T0 + timedelta(hours=13)
+
+
+def test_a_wake_update_that_changes_the_text_is_scored_again() -> None:
+    old, new = "asks AI to translate drafts", "asks AI to translate and polish drafts"
+    llm = ImportanceLLM({old: 3, new: 9}, extract=[ops(("ADD", "", old))])
+    llm.queues["selfedit_sleep"].append(rewrite((old, ["m1"])))
+    memory = _filled(llm, [old])
+    assert round(memory.items[0].importance, 3) == round(2 / 9, 3)
+    llm.queues["selfedit_extract"].append(ops(("UPDATE", "m1", new)))
+    llm.queues["selfedit_sleep"].append(rewrite((new, ["m1"])))
+    memory.observe(ev(2))
+    memory.consolidate(T0 + timedelta(hours=36), budget_tokens=8000)
+    assert round(memory.items[0].importance, 3) == round(8 / 9, 3)
 
 
 def test_stats_say_whether_the_budget_ever_bound() -> None:

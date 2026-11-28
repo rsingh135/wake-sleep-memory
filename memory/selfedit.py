@@ -11,7 +11,8 @@
   the same item). If the rewrite is still too long, or unusable, later items are dropped until
   the store fits. Sleep is skipped when nothing changed and the store already fits.
 * **Recall**: memories ranked by relevance to the current app, window and summaries (the same
-  scorer C uses), as short ``- habit`` lines within the budget.
+  scorer C uses), as short ``- habit`` lines within the budget. Every item shown has the recall
+  counted on it (``recalls``, ``last_recalled``); B itself never reads those counts.
 * Unusable or cut-off LLM replies are counted in ``failures``.
 * Memories are the shared :class:`memory.items.MemoryItem`, stamped with event times, so C can
   add importance scoring and forgetting on top of this store.
@@ -29,7 +30,7 @@ from datetime import datetime
 from typing import Any
 
 from harness.llm import DECISION_MODEL, LLM, SLEEP_MODEL, Completion
-from memory.base import DecisionContext, truncate_lines
+from memory.base import DecisionContext
 from memory.items import MemoryItem, store_tokens
 from memory.relevance import LexicalRelevance, Relevance
 from pab.loader import Event
@@ -198,7 +199,9 @@ class SelfEditMemory:
                 by_id[item.id] = item
                 self._edited.add(item.id)
             elif kind == "UPDATE" and body and item_id in by_id:
-                by_id[item_id].text = body
+                if body != by_id[item_id].text:
+                    by_id[item_id].text = body
+                    by_id[item_id].importance = None  # judged on the old text: score again
                 by_id[item_id].reinforce(at)
                 self._edited.add(item_id)
             elif kind == "DELETE" and item_id in by_id:
@@ -284,8 +287,7 @@ class SelfEditMemory:
             support=sum(s.support for s in sources),
             days=sorted({d for s in sources for d in s.days}),
             recalls=sum(s.recalls for s in sources),
-            hits=sum(s.hits for s in sources),
-            last_hit=max((s.last_hit for s in sources if s.last_hit), default=None),
+            last_recalled=max((s.last_recalled for s in sources if s.last_recalled), default=None),
         )
 
     @staticmethod
@@ -323,4 +325,18 @@ class SelfEditMemory:
         query = "\n".join(f"{e.application} {e.window} {e.summary}" for e in ctx.recent)
         scores = self._relevance.scores(query, [item.text for item in self.items])
         order = sorted(range(len(self.items)), key=lambda i: -scores[i])
-        return truncate_lines([self.items[i].line for i in order], budget_tokens)
+        shown: list[MemoryItem] = []
+        used = 0
+        for item in (self.items[i] for i in order):
+            if used + item.tokens > budget_tokens:
+                break
+            shown.append(item)
+            used += item.tokens
+        return self._show(shown, ctx.time)
+
+    @staticmethod
+    def _show(items: Sequence[MemoryItem], at: datetime) -> str:
+        """Render the recalled items and count the recall on each: a recall is a cache hit."""
+        for item in items:
+            item.recalled(at)
+        return "\n".join(item.line for item in items)

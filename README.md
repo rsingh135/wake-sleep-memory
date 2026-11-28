@@ -18,6 +18,7 @@ Only the memory module differs between conditions:
 | A | Claude-native file memory (memory tool, `MEMORY.md` index) |
 | B | self-editing memory (add / update / delete + sleep rewrite) |
 | C | B + importance ranking (LLM, behavioral, urgency) for retrieval and forgetting |
+| evict-* | B's wake on a fixed-capacity store, no sleep rewrite: only the eviction policy forgets (oldest, LRU, LFU, scored = importance x recall frequency x recency) |
 | R-* | recency, RAG, KG priors, Generative-Agents scoring, keep-everything |
 
 ## Data

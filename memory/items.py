@@ -24,8 +24,7 @@ class MemoryItem(BaseModel):
     support: int = 1  # observations that added evidence for it
     days: list[str] = Field(default_factory=list)  # distinct days with evidence, "YYYY-MM-DD"
     recalls: int = 0  # times it was put in a decision prompt
-    hits: int = 0  # recalls that were followed by the user starting a chatbot session
-    last_hit: datetime | None = None
+    last_recalled: datetime | None = None
     importance: float | None = None  # LLM-judged, 0..1; None until scored at sleep
 
     @property
@@ -38,6 +37,19 @@ class MemoryItem(BaseModel):
         """Budget cost of :attr:`line`, counted the way ``truncate_lines`` counts it, so a set
         of items that fits a budget by ``tokens`` is never cut when rendered."""
         return approx_tokens(self.line) + 1  # +1 for the line break
+
+    @property
+    def last_access(self) -> datetime:
+        """Last time the item was written or read: new evidence, or a recall into a decision."""
+        if self.last_recalled is None:
+            return self.last_supported
+        return max(self.last_supported, self.last_recalled)
+
+    def recalled(self, at: datetime) -> None:
+        """Record that the item was put in a decision prompt at ``at``."""
+        self.recalls += 1
+        if self.last_recalled is None or at > self.last_recalled:
+            self.last_recalled = at
 
     def reinforce(self, at: datetime) -> None:
         """Record new evidence for this item."""
