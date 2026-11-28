@@ -51,7 +51,7 @@ uv run python -m harness.run --condition none --n 200 --name a0-pilot
 ```
 
 Sleep as a background job that shares the store with wake (the store keeps a version per note;
-`overwrite` and `validate` are the two ways its result is committed, see `memory/cache.py`):
+`overwrite`, `validate` and `invalidate` are the ways its result is committed, see `memory/cache.py`):
 
 ```bash
 uv run python -m harness.run --condition evict-lru-concurrent-validate \

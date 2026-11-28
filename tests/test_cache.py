@@ -134,7 +134,7 @@ def _minutes_after_sleep(memory: CacheMemory, minutes: int, summary: str = "") -
     memory.observe(ev(60 + minutes, summary=summary))
 
 
-@pytest.mark.parametrize("commit", ["overwrite", "validate"])
+@pytest.mark.parametrize("commit", ["overwrite", "validate", "invalidate"])
 def test_an_undisturbed_sleep_lands_when_its_duration_has_passed(commit: str) -> None:
     memory = _sleeping(commit)
     _minutes_after_sleep(memory, 29)
@@ -143,6 +143,7 @@ def test_an_undisturbed_sleep_lands_when_its_duration_has_passed(commit: str) ->
     assert _texts(memory) == [OLD, FRESH, NOISE]
     assert (memory.stats["items_cut"], memory.stats["lost_writes"]) == (1, 0)
     assert memory.stats["aborted_evictions"] == memory.stats["commits_over_budget"] == 0
+    assert memory.stats["replans"] == 0
 
 
 def _disturb(memory: CacheMemory) -> None:
@@ -189,6 +190,29 @@ def test_validate_keeps_wakes_writes_and_drops_the_stale_eviction() -> None:
     assert memory.store_tokens <= THREE and USED in _texts(memory)
 
 
+def test_invalidate_plans_again_and_lands_within_budget_with_nothing_lost() -> None:
+    memory = _sleeping("invalidate")
+    _disturb(memory)
+    _minutes_after_sleep(memory, 31)
+    # Planned again on the live store: the recalled note and the new one stay, and the two
+    # least recently used go instead.
+    assert _texts(memory) == [OLD, USED, LATE]
+    assert memory.store_tokens <= THREE
+    stats = memory.stats
+    assert (stats["replans"], stats["items_cut"], stats["commits_over_budget"]) == (1, 2, 0)
+    assert stats["lost_writes"] == stats["lost_recalls"] == stats["evicted_in_use"] == 0
+    assert stats["aborted_evictions"] == 0
+
+
+def test_invalidate_replans_before_wakes_next_read() -> None:
+    memory = _sleeping("invalidate")
+    used = next(i for i in memory.items if i.text == USED)
+    ctx = ctx_for(ev(70, summary=USED))
+    memory.recall(ctx, budget_tokens=used.tokens)  # reads a note the plan evicts
+    memory.recall(ctx, budget_tokens=used.tokens)  # the plan has caught up: no longer stale
+    assert (memory.stats["stale_reads"], memory.stats["replans"]) == (1, 1)
+
+
 def test_overwrite_brings_back_a_note_wake_deleted() -> None:
     memory = _sleeping("overwrite")
     memory._llm.queues["selfedit_extract"].append(ops(("DELETE", "m3", "")))
@@ -215,7 +239,7 @@ def test_scored_sleep_scores_the_snapshot_and_validate_carries_the_scores_over()
 def test_concurrent_conditions_are_registered() -> None:
     llm = ImportanceLLM({})
     names = [n for n in CONDITIONS if "-concurrent-" in n]
-    assert len(names) == 4
+    assert len(names) == 6
     for name in names:
         memory = CONDITIONS[name]("u", llm)
         assert memory.name == name and memory._sleep_duration == HALF_HOUR

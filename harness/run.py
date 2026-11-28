@@ -136,6 +136,7 @@ def format_memory_stats(stats: dict[str, dict[str, int]], store_budget: int) -> 
             "lost_recalls",
             "aborted_evictions",
             "commits_over_budget",
+            "replans",
         )
     }
     if any(coherence.values()):

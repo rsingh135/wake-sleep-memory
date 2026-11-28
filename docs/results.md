@@ -76,12 +76,12 @@ chosen after seeing results.
   comparison for this family: `evict-scored` vs `evict-lru` at 400 / 150, AUROC, all and fresh
   decisions. The recall-outcome signal (`importance-usage`) was dropped for a plain recall
   count before it was ever run.
-- **Concurrent sleep (added 2026-11-28, before any run):** `evict-lru-concurrent-overwrite`
-  and `-validate`, and the same two for `scored`, at 400 / 150 with `--sleep-interval 60`
+- **Concurrent sleep (added 2026-11-28, before any run):** `evict-lru-concurrent-overwrite`,
+  `-validate` and `-invalidate`, and the same three for `scored`, at 400 / 150 with `--sleep-interval 60`
   (sleep takes 30 minutes; both fixed, untuned). Reported: stale reads, notes evicted while
-  in use, lost writes and recalls, aborted evictions, commits left over budget, and the
-  decision metrics of `validate` against `overwrite`. With sleeps only at day boundaries the
-  two protocols cannot differ, so the interval is part of the condition.
+  in use, lost writes and recalls, aborted evictions, commits left over budget, replans, and
+  the decision metrics of `validate` and `invalidate` against `overwrite`. With sleeps only at day boundaries the
+  protocols cannot differ, so the interval is part of the condition.
 - **Baselines:** `recency` at each budget's recall size; RAG, knowledge-graph priors and
   Generative Agents at 400 / 150 and the reference once their PRs land.
 - **Not changed after the fact:** weights in `ImportanceConfig`, the recency half-life, and

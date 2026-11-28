@@ -38,6 +38,11 @@ note. How the result is committed is the coherence protocol:
   the eviction is dropped. Notes added meanwhile stay. The store can end over capacity until
   the next sleep.
 
+* ``invalidate``: a write or recall by wake invalidates sleep's copy of that note, and sleep
+  plans again on the live store before wake's next read and before it lands. Nothing is lost
+  and the store lands within capacity; the price is the extra planning (``replans``), which
+  for the scored policy can mean extra importance calls. The landing time is not pushed back.
+
 ``stats`` counts what went wrong or was prevented: ``stale_reads`` (wake recalled a note the
 running sleep had already chosen to evict), ``evicted_in_use`` (such a note was then evicted
 anyway), ``lost_writes``, ``lost_recalls``, ``aborted_evictions`` and ``commits_over_budget``.
@@ -86,7 +91,7 @@ def evict(
     return [i for i in items if i.id not in gone], [i for i in items if i.id in gone]
 
 
-COMMITS = ("overwrite", "validate")
+COMMITS = ("overwrite", "validate", "invalidate")
 
 
 @dataclass
@@ -132,6 +137,7 @@ class CacheMemory(SelfEditMemory):
 
     def recall(self, ctx: DecisionContext, budget_tokens: int) -> str:
         self._land(ctx.time)
+        self._replan(ctx.time)
         return super().recall(ctx, budget_tokens)
 
     def _show(self, items: Sequence[MemoryItem], at: datetime) -> str:
@@ -148,18 +154,36 @@ class CacheMemory(SelfEditMemory):
         self.stats["sleeps"] += 1
         self.stats["peak_store_tokens"] = max(self.stats["peak_store_tokens"], self.store_tokens)
         self.stats["sleeps_over_budget"] += self.store_tokens > budget_tokens
+        self._running = self._snapshot_plan(now, now + self._sleep_duration, budget_tokens)
+        self._changed = False
+        self._edited.clear()
+        self._land(now)
+
+    def _snapshot_plan(self, now: datetime, commit_at: datetime, budget: int) -> _RunningSleep:
         snapshot = [item.model_copy(deep=True) for item in self.items]
-        kept, evicted = self._plan(snapshot, now, budget_tokens)
-        self._running = _RunningSleep(
-            commit_at=now + self._sleep_duration,
-            budget=budget_tokens,
+        kept, evicted = self._plan(snapshot, now, budget)
+        return _RunningSleep(
+            commit_at=commit_at,
+            budget=budget,
             seen={item.id: item.stamp for item in snapshot},
             kept=kept,
             evicted={item.id for item in evicted},
         )
-        self._changed = False
-        self._edited.clear()
-        self._land(now)
+
+    def _replan(self, now: datetime) -> None:
+        """Under ``invalidate``: if wake changed the store since sleep's plan, plan again."""
+        running = self._running
+        if running is None or self._commit_protocol != "invalidate":
+            return
+        if {item.id: item.stamp for item in self.items} == running.seen:
+            return
+        self.stats["replans"] += 1
+        # Scores already made are written back first, so the new plan does not ask for them again.
+        scored = {item.id: item.importance for item in running.kept}
+        for item in self.items:
+            if item.importance is None and item.stamp == running.seen.get(item.id):
+                item.importance = scored.get(item.id)
+        self._running = self._snapshot_plan(now, running.commit_at, running.budget)
 
     def _plan(
         self, items: list[MemoryItem], now: datetime, budget_tokens: int
@@ -175,9 +199,10 @@ class CacheMemory(SelfEditMemory):
 
     def _land(self, now: datetime, *, force: bool = False) -> None:
         """Commit the running sleep if it has finished by ``now``."""
-        running = self._running
-        if running is None or (now < running.commit_at and not force):
+        if self._running is None or (now < self._running.commit_at and not force):
             return
+        self._replan(now)
+        running = self._running
         self._running = None
         live = {item.id: item for item in self.items}
         changed = {
