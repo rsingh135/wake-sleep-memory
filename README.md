@@ -69,6 +69,11 @@ uv run python -m harness.run --condition evict-lru-concurrent-validate \
     --sleep-interval 60 --store-budget 400 --recall-budget 150
 ```
 
+Credentials: put `HARNESS_ANTHROPIC_API_KEY=...` in a `.env` file in the repo root
+(gitignored), or export that variable. It is read by the harness only, so tools that pick up
+`ANTHROPIC_API_KEY` from your shell are unaffected. `ANTHROPIC_API_KEY` and `ant auth login`
+still work when the harness variable is absent.
+
 The decision prompt defaults to `evidence` (chosen in `docs/results.md`, 2026-11-16);
 `--prompt-variant v1` reproduces the earlier pilots. Responses are cached in `runs/llm_cache.sqlite` (reruns are free) and every billed call is
 logged to `runs/cost.jsonl`. Timing metrics follow the benchmark (accuracy, precision,

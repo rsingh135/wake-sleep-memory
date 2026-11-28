@@ -142,3 +142,19 @@ def test_interval_sleeps_run_during_activity(two_day_user: Path) -> None:
     sleeps = [t for kind, t in memory.calls if kind == "sleep"]
     assert len(sleeps) > 1  # without the interval there is only the day-boundary sleep
     assert all(b - a >= timedelta(minutes=3) for a, b in zip(sleeps, sleeps[1:], strict=False))
+
+
+def test_harness_key_comes_from_its_own_variable_or_a_local_env_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from harness.llm import HARNESS_KEY, harness_api_key
+
+    monkeypatch.delenv(HARNESS_KEY, raising=False)
+    env = tmp_path / ".env"
+    assert harness_api_key(env) is None
+    env.write_text(f"# local only\nOTHER=1\nexport {HARNESS_KEY}='from-file'\n")
+    assert harness_api_key(env) == "from-file"
+    env.write_text(f"{HARNESS_KEY}=\n")
+    assert harness_api_key(env) is None
+    monkeypatch.setenv(HARNESS_KEY, "from-env")
+    assert harness_api_key(env) == "from-env"

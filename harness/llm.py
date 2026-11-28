@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 from datetime import UTC, datetime
@@ -187,21 +188,46 @@ class MissingCredentialsError(RuntimeError):
     pass
 
 
+# A key for the harness alone. Tools that read ANTHROPIC_API_KEY from the shell (Claude Code
+# among them) do not see it, so experiment runs can be billed to an API key while everything
+# else on the machine keeps its own login.
+HARNESS_KEY = "HARNESS_ANTHROPIC_API_KEY"
+
+
+def harness_api_key(env_file: Path = Path(".env")) -> str | None:
+    """``HARNESS_ANTHROPIC_API_KEY`` from the environment, else from a local ``.env`` file."""
+    if key := os.environ.get(HARNESS_KEY):
+        return key
+    if not env_file.is_file():
+        return None
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        name, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and name.strip() == HARNESS_KEY:
+            return value.strip().strip("'\"") or None
+    return None
+
+
 def check_credentials() -> None:
     """Fail before any work starts, instead of deep inside a worker thread."""
-    import os
-
+    if harness_api_key():
+        return
     if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
         return
     if (Path.home() / ".config" / "anthropic").exists():
         return  # an `ant auth login` profile the SDK will pick up
     raise MissingCredentialsError(
-        "No Anthropic credentials: export ANTHROPIC_API_KEY=... (or run `ant auth login`)."
+        f"No Anthropic credentials: put {HARNESS_KEY}=... in .env (gitignored), or export "
+        "ANTHROPIC_API_KEY, or run `ant auth login`."
     )
 
 
 def default_llm(run_dir: Path = Path("runs")) -> AnthropicLLM:
     check_credentials()
+    client = None
+    if key := harness_api_key():
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=key, max_retries=6)
     return AnthropicLLM(
-        ResponseCache(run_dir / "llm_cache.sqlite"), CostLog(run_dir / "cost.jsonl")
+        ResponseCache(run_dir / "llm_cache.sqlite"), CostLog(run_dir / "cost.jsonl"), client
     )
