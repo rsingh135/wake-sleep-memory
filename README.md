@@ -50,6 +50,14 @@ uv run python -m pab.label_intents   # needs Anthropic credentials
 uv run python -m harness.run --condition none --n 200 --name a0-pilot
 ```
 
+Sleep as a background job that shares the store with wake (the store keeps a version per note;
+`overwrite` and `validate` are the two ways its result is committed, see `memory/cache.py`):
+
+```bash
+uv run python -m harness.run --condition evict-lru-concurrent-validate \
+    --sleep-interval 60 --store-budget 400 --recall-budget 150
+```
+
 The decision prompt defaults to `evidence` (chosen in `docs/results.md`, 2026-11-16);
 `--prompt-variant v1` reproduces the earlier pilots. Responses are cached in `runs/llm_cache.sqlite` (reruns are free) and every billed call is
 logged to `runs/cost.jsonl`. Timing metrics follow the benchmark (accuracy, precision,

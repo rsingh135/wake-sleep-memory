@@ -113,3 +113,111 @@ def test_registry_and_unknown_policy() -> None:
     assert CONDITIONS["evict-scored-no-recall"]("u", llm).config.w_recall == 0.0
     with pytest.raises(ValueError, match="unknown eviction policy"):
         CacheMemory(llm, policy="random")
+
+
+# --- concurrent sleep: wake and a background sleep share the store ---------------------------
+
+SLEEP_AT = T0 + timedelta(hours=1)
+HALF_HOUR = timedelta(minutes=30)
+LATE = "habit eeee"
+
+
+def _sleeping(commit: str) -> CacheMemory:
+    """LRU store whose sleep started at SLEEP_AT, chose to evict USED, and lands 30 min on."""
+    memory = _day("lru", sleep_duration=HALF_HOUR, commit=commit)
+    memory.consolidate(SLEEP_AT, budget_tokens=THREE)
+    assert _texts(memory) == [OLD, USED, FRESH, NOISE]  # nothing has landed yet
+    return memory
+
+
+def _minutes_after_sleep(memory: CacheMemory, minutes: int, summary: str = "") -> None:
+    memory.observe(ev(60 + minutes, summary=summary))
+
+
+@pytest.mark.parametrize("commit", ["overwrite", "validate"])
+def test_an_undisturbed_sleep_lands_when_its_duration_has_passed(commit: str) -> None:
+    memory = _sleeping(commit)
+    _minutes_after_sleep(memory, 29)
+    assert USED in _texts(memory)
+    _minutes_after_sleep(memory, 30)
+    assert _texts(memory) == [OLD, FRESH, NOISE]
+    assert (memory.stats["items_cut"], memory.stats["lost_writes"]) == (1, 0)
+    assert memory.stats["aborted_evictions"] == memory.stats["commits_over_budget"] == 0
+
+
+def _disturb(memory: CacheMemory) -> None:
+    """During the sleep, wake recalls the note being evicted and writes a new one."""
+    used = next(i for i in memory.items if i.text == USED)
+    shown = memory.recall(ctx_for(ev(70, summary=USED)), budget_tokens=used.tokens)
+    assert shown == used.line
+    assert (memory.stats["reads_during_sleep"], memory.stats["stale_reads"]) == (1, 1)
+    memory._llm.queues["selfedit_extract"].append(ops(("ADD", "", LATE), ("UPDATE", "m1", OLD)))
+    _minutes_after_sleep(memory, 15)
+    assert LATE in _texts(memory)
+
+
+def test_overwrite_loses_what_wake_did_during_the_sleep() -> None:
+    memory = _sleeping("overwrite")
+    _disturb(memory)
+    _minutes_after_sleep(memory, 31)
+    assert _texts(memory) == [OLD, FRESH, NOISE]  # the new note is gone, USED evicted anyway
+    old = next(i for i in memory.items if i.text == OLD)
+    assert old.version == 1  # wake's write to it was rolled back
+    stats = memory.stats
+    assert (stats["lost_writes"], stats["lost_recalls"], stats["evicted_in_use"]) == (2, 1, 1)
+    assert stats["aborted_evictions"] == 0
+
+
+def test_validate_keeps_wakes_writes_and_drops_the_stale_eviction() -> None:
+    memory = _sleeping("validate")
+    _disturb(memory)
+    _minutes_after_sleep(memory, 31)
+    assert _texts(memory) == [OLD, USED, FRESH, NOISE, LATE]
+    used = next(i for i in memory.items if i.text == USED)
+    old = next(i for i in memory.items if i.text == OLD)
+    assert (used.recalls, old.version) == (1, 2)
+    stats = memory.stats
+    assert (stats["aborted_evictions"], stats["items_cut"], stats["commits_over_budget"]) == (
+        1,
+        0,
+        1,
+    )
+    assert stats["lost_writes"] == stats["lost_recalls"] == stats["evicted_in_use"] == 0
+    # The next sleep sees the recall and the new note, and brings the store back under budget.
+    memory.consolidate(SLEEP_AT + timedelta(hours=2), budget_tokens=THREE)
+    _minutes_after_sleep(memory, 151)
+    assert memory.store_tokens <= THREE and USED in _texts(memory)
+
+
+def test_overwrite_brings_back_a_note_wake_deleted() -> None:
+    memory = _sleeping("overwrite")
+    memory._llm.queues["selfedit_extract"].append(ops(("DELETE", "m3", "")))
+    _minutes_after_sleep(memory, 15)
+    assert FRESH not in _texts(memory)
+    _minutes_after_sleep(memory, 31)
+    assert FRESH in _texts(memory) and memory.stats["lost_writes"] == 1
+
+
+def test_a_new_sleep_first_lands_the_one_still_running() -> None:
+    memory = _sleeping("validate")
+    memory.consolidate(SLEEP_AT + timedelta(minutes=10), budget_tokens=THREE)
+    assert USED not in _texts(memory) and memory.stats["sleeps"] == 2
+
+
+def test_scored_sleep_scores_the_snapshot_and_validate_carries_the_scores_over() -> None:
+    memory = _day("scored", {OLD: 9, USED: 9, FRESH: 9, NOISE: 9}, sleep_duration=HALF_HOUR)
+    memory.consolidate(SLEEP_AT, budget_tokens=8000)
+    assert all(item.importance is None for item in memory.items)  # not landed yet
+    _minutes_after_sleep(memory, 31)
+    assert [round(item.importance, 3) for item in memory.items] == [round(8 / 9, 3)] * 4
+
+
+def test_concurrent_conditions_are_registered() -> None:
+    llm = ImportanceLLM({})
+    names = [n for n in CONDITIONS if "-concurrent-" in n]
+    assert len(names) == 4
+    for name in names:
+        memory = CONDITIONS[name]("u", llm)
+        assert memory.name == name and memory._sleep_duration == HALF_HOUR
+    with pytest.raises(ValueError, match="unknown commit protocol"):
+        CacheMemory(llm, policy="lru", commit="hope")

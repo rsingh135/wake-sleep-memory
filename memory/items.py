@@ -26,6 +26,7 @@ class MemoryItem(BaseModel):
     recalls: int = 0  # times it was put in a decision prompt
     last_recalled: datetime | None = None
     importance: float | None = None  # LLM-judged, 0..1; None until scored at sleep
+    version: int = 1  # bumped by every write to the item; a recall is a read and leaves it
 
     @property
     def line(self) -> str:
@@ -51,8 +52,15 @@ class MemoryItem(BaseModel):
         if self.last_recalled is None or at > self.last_recalled:
             self.last_recalled = at
 
+    @property
+    def stamp(self) -> tuple[int, int]:
+        """What a holder of a copy compares to tell whether the item changed under it: the
+        write version, and the recall count that eviction policies read."""
+        return (self.version, self.recalls)
+
     def reinforce(self, at: datetime) -> None:
-        """Record new evidence for this item."""
+        """Record new evidence for this item (a write: the version moves on)."""
+        self.version += 1
         self.support += 1
         self.last_supported = max(self.last_supported, at)
         day = f"{at:%Y-%m-%d}"

@@ -334,8 +334,7 @@ class SelfEditMemory:
             used += item.tokens
         return self._show(shown, ctx.time)
 
-    @staticmethod
-    def _show(items: Sequence[MemoryItem], at: datetime) -> str:
+    def _show(self, items: Sequence[MemoryItem], at: datetime) -> str:
         """Render the recalled items and count the recall on each: a recall is a cache hit."""
         for item in items:
             item.recalled(at)

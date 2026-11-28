@@ -129,3 +129,16 @@ def test_decide_uses_the_chosen_variant(two_day_user: Path) -> None:
     assert list(llm.schemas[-1]["properties"])[0] == "evidence"
     assert "- evidence:" in llm.prompts[-1]
     assert result.decision.need_help is True
+
+
+def test_interval_sleeps_run_during_activity(two_day_user: Path) -> None:
+    from datetime import timedelta
+
+    log = load_user(two_day_user)
+    samples = [s for s in build_user_samples(log, SampleConfig()) if s.split == "eval"]
+    memory = SpyMemory()
+    cfg = RunConfig(sleep_interval=timedelta(minutes=3))
+    replay_user(log, samples, memory, FakeLLM(), cfg)
+    sleeps = [t for kind, t in memory.calls if kind == "sleep"]
+    assert len(sleeps) > 1  # without the interval there is only the day-boundary sleep
+    assert all(b - a >= timedelta(minutes=3) for a, b in zip(sleeps, sleeps[1:], strict=False))
