@@ -4,6 +4,95 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-11-28: eviction policies at 400 / 150 on the main set
+
+First runs on the final decision set (fingerprint `2082d12d8b8f`, 1,994 decisions, 7 users),
+store 400 / recall 150, Haiku 5.5 decisions, prompt `evidence`. One run per condition. The
+five budgets, the ablations, `importance`, `recency` and `evict-scored-no-recall` from the
+plan below have not been run yet.
+
+| Condition | Acc | False alarm | AUROC | Fresh acc | Fresh AUROC | Sleeps over budget | Memories cut | Peak store |
+|---|---|---|---|---|---|---|---|---|
+| `none` | 0.602 | 0.375 | 0.618 | 0.614 | 0.481 | n/a | n/a | n/a |
+| `evict-oldest` | 0.603 | 0.322 | 0.635 | 0.651 | 0.549 | 64 of 96 | 662 | 1,909 |
+| `evict-lru` | 0.579 | 0.343 | 0.612 | 0.604 | 0.511 | 66 of 96 | 646 | 1,841 |
+| `evict-lfu` | 0.605 | 0.393 | 0.635 | 0.618 | 0.550 | 65 of 96 | 586 | 1,848 |
+| `evict-scored` | 0.596 | 0.397 | 0.623 | 0.581 | 0.517 | 66 of 96 | 590 | 2,231 |
+| `selfedit` (B) | 0.587 | 0.399 | 0.632 | 0.608 | 0.573 | 42 of 96 | 125 | 1,896 |
+
+The budget bound for all 7 users in every eviction run (5 of 7 for `selfedit`, whose sleep
+rewrite compresses first). No run reported a memory failure. Cost of the six runs: $6.26
+(decisions $3.48, extraction $1.53, sleep rewrite $0.80, importance scoring $0.26, intent
+labels $0.18).
+
+Paired differences, 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero.
+
+**Primary comparison (planned): `evict-scored` minus `evict-lru`.**
+
+| Decisions | AUROC | Accuracy | False alarm |
+|---|---|---|---|
+| all (1,994) | +0.011 [-0.008, +0.031] | +0.017 [-0.004, +0.040] | **+0.054 [+0.022, +0.084]** |
+| fresh (733) | +0.006 [-0.034, +0.047] | -0.023 [-0.059, +0.015] | **+0.070 [+0.024, +0.113]** |
+| in-window (1,261) | **+0.027 [+0.004, +0.048]** | **+0.040 [+0.014, +0.067]** | +0.038 [-0.006, +0.082] |
+
+Null on both planned readings (all and fresh).
+
+**`evict-scored` minus the other stores (planned secondary):**
+
+| Against | AUROC, all | AUROC, fresh | Accuracy, fresh |
+|---|---|---|---|
+| `evict-oldest` | -0.011 [-0.033, +0.010] | -0.032 [-0.073, +0.013] | **-0.070 [-0.108, -0.034]** |
+| `evict-lfu` | -0.012 [-0.031, +0.006] | -0.033 [-0.075, +0.007] | -0.037 [-0.074, +0.000] |
+| `selfedit` | -0.008 [-0.028, +0.012] | **-0.056 [-0.096, -0.018]** | -0.027 [-0.063, +0.008] |
+| `none` | +0.006 [-0.014, +0.023] | +0.036 [-0.002, +0.075] | -0.033 [-0.068, +0.001] |
+
+**Each store minus `none` (exploratory: five tests, not corrected, fresh readings not in the
+plan):**
+
+| Condition | AUROC, all | AUROC, fresh | Accuracy, all | Accuracy, fresh |
+|---|---|---|---|---|
+| `selfedit` | +0.014 [-0.005, +0.033] | **+0.092 [+0.052, +0.131]** | -0.016 [-0.037, +0.006] | -0.005 [-0.040, +0.026] |
+| `evict-lfu` | +0.018 [-0.001, +0.038] | **+0.069 [+0.029, +0.108]** | +0.003 [-0.018, +0.023] | +0.004 [-0.034, +0.040] |
+| `evict-oldest` | +0.017 [-0.002, +0.035] | **+0.068 [+0.029, +0.109]** | +0.001 [-0.021, +0.023] | **+0.037 [+0.005, +0.070]** |
+| `evict-scored` | +0.006 [-0.014, +0.023] | +0.036 [-0.002, +0.075] | -0.007 [-0.028, +0.017] | -0.033 [-0.068, +0.001] |
+| `evict-lru` | -0.006 [-0.024, +0.013] | +0.030 [-0.012, +0.072] | **-0.024 [-0.047, -0.002]** | -0.010 [-0.045, +0.025] |
+
+On in-window decisions no store differs from `none` on AUROC.
+
+### What the recalled memory looks like
+
+`selfedit` and `evict-scored` were replayed from the response cache (no API calls) recording
+the memory text each decision received.
+
+- No decision received empty memory. Median 3 lines (`selfedit`) and 5 to 6 (`evict-scored`).
+- **The same memory text reaches decisions with opposite correct answers.** `selfedit`: 199
+  of 733 fresh and 568 of 1,261 in-window decisions share their exact memory text with a
+  decision of the other label by the same user. `evict-scored`: 98 of 733 and 319 of 1,261.
+- Memories are habits tied to an activity (which application, what kind of document, whether
+  the user usually asks an assistant there). They hold for the whole activity, so they cannot
+  say which moment inside it is the request.
+- On fresh decisions `selfedit` changed 168 answers relative to `none`: 82 became right and
+  86 became wrong.
+- By a keyword match (unvalidated), about 80% of recalled memory mentions assistant use, for
+  positives and negatives alike.
+
+Takeaways:
+
+- **The eviction policy does not matter here.** The scored policy (importance x recency with
+  recall frequency) is not better than LRU, and drop-oldest is as good as any policy.
+- **Memory improves ranking only where the window is empty.** On fresh decisions `none` is at
+  chance (0.481) and three of five stores are 0.07 to 0.09 above it; elsewhere nothing moves.
+  The gain in ranking does not become a gain in accuracy except for `evict-oldest`.
+- **The limit is what is written, not what is forgotten.** Activity-level habits act as a
+  prior on the activity and raise the yes-rate on both labels. A policy can only choose among
+  such notes.
+- Limits: one run per condition, one budget, recall weight and scale untuned, 10 decisions
+  read by hand. Recall counts are thin on this set because warm-up days have no decisions.
+
+Next: write memories that carry the trigger of a request (what happened on screen just
+before it), then rerun `selfedit` and `evict-oldest`; and run the always-on stream, where
+recalls are dense.
+
 ## 2026-11-27: did forgetting ever run? and the plan for the final runs (#12)
 
 ### Store size against budget, from the pilot's cached calls
