@@ -4,6 +4,71 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-11-29: trigger memories and the always-on stream
+
+Both follow-ups planned on 2026-11-28 (entry below), 400 / 150, one run per condition. Cost of
+the five runs: $12.70 (decisions $10.72, extraction $1.20, sleep rewrite $0.65, importance
+scoring $0.13). No memory failures.
+
+### Trigger memories made things worse
+
+| Condition | Acc | False alarm | AUROC | Fresh acc | Fresh AUROC | Sleeps over budget | Memories cut |
+|---|---|---|---|---|---|---|---|
+| `selfedit` | 0.587 | 0.399 | 0.632 | 0.608 | 0.573 | 42 of 96 | 125 |
+| `selfedit-trigger` | 0.568 | 0.325 | 0.606 | 0.600 | 0.494 | 36 of 96 | 67 |
+| `evict-oldest` | 0.603 | 0.322 | 0.635 | 0.651 | 0.549 | 64 of 96 | 662 |
+| `evict-oldest-trigger` | 0.568 | 0.298 | 0.595 | 0.611 | 0.480 | 55 of 96 | 192 |
+
+Paired, trigger minus habit version (bold = CI excludes zero):
+
+| Store | AUROC, all | AUROC, fresh | Accuracy, all | Said yes, all |
+|---|---|---|---|---|
+| `selfedit` | **-0.025 [-0.048, -0.003]** | **-0.079 [-0.123, -0.034]** | -0.019 [-0.044, +0.005] | **-0.093 [-0.114, -0.070]** |
+| `evict-oldest` | **-0.040 [-0.061, -0.018]** | **-0.069 [-0.112, -0.025]** | **-0.035 [-0.059, -0.012]** | **-0.059 [-0.081, -0.035]** |
+
+`selfedit-trigger` minus `none`: fresh AUROC +0.013 [-0.022, +0.051], accuracy
+**-0.034 [-0.058, -0.012]**. The fresh-decision gain of the habit memories is gone.
+
+- **The test is confounded, as warned in the plan.** Trigger memories are long: the median
+  decision received 1 line of memory (fresh) against 3 for `selfedit`, at the same 150
+  tokens. Decisions sharing their exact memory text with an opposite-label decision rose
+  from 199 to 484 of 733 fresh, and from 568 to 954 of 1,261 in-window.
+- So this run shows that one long trigger sentence is worse than three short habits. It does
+  not show whether trigger content helps at equal coverage. That needs short trigger
+  memories or a larger recall budget.
+- Trigger memories lower the yes-rate on every slice.
+
+### Always-on stream
+
+10,965 decisions over 50 user-days, 1,949 onsets (base rate 0.178), fingerprint
+`b61ad42e5a30`. 10-minute cooldown, alerts may lead the onset by 2 minutes, thresholds fit
+on the other users.
+
+| Condition | Average precision | AUROC | Precision / recall at 5 per day | At 10 per day |
+|---|---|---|---|---|
+| `none` | 0.266 | 0.690 | 0.732 / 0.209 | 0.630 / 0.332 |
+| `evict-lru` | 0.288 | 0.707 | 0.696 / 0.195 | 0.638 / 0.338 |
+| `evict-scored` | 0.272 | 0.679 | 0.650 / 0.190 | 0.593 / 0.308 |
+
+Paired bootstrap over user-days (1,000 resamples, a one-off script, not yet in
+`evaluation`):
+
+| Comparison | Average precision | AUROC |
+|---|---|---|
+| `evict-scored` minus `evict-lru` (primary) | -0.017 [-0.040, +0.016] | **-0.028 [-0.049, -0.009]** |
+| `evict-lru` minus `none` | +0.023 [-0.012, +0.061] | +0.017 [-0.011, +0.040] |
+| `evict-scored` minus `none` | +0.006 [-0.027, +0.036] | -0.012 [-0.043, +0.014] |
+
+- **Primary reading is null, and the scored policy is behind LRU on AUROC.** With dense
+  recalls the recall-frequency signal still does not help.
+- **Neither store beats `none` on the stream.**
+- **The cooldown caps the scale.** At 20 and 40 alerts per day every condition gives the same
+  697 alerts (13.94 per day, precision 0.548, recall 0.378): with a 10-minute cooldown the
+  agent cannot speak more often, so those two budgets measure the cooldown, not the
+  condition. Speaking at every chance already has precision 0.548, so the conditions add
+  about 0.08 to 0.18 precision over that at 5 to 10 alerts per day.
+- Precision and recall at a budget have no intervals yet.
+
 ## 2026-11-28: eviction policies at 400 / 150 on the main set
 
 First runs on the final decision set (fingerprint `2082d12d8b8f`, 1,994 decisions, 7 users),
