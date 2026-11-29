@@ -89,9 +89,19 @@ Takeaways:
 - Limits: one run per condition, one budget, recall weight and scale untuned, 10 decisions
   read by hand. Recall counts are thin on this set because warm-up days have no decisions.
 
-Next: write memories that carry the trigger of a request (what happened on screen just
-before it), then rerun `selfedit` and `evict-oldest`; and run the always-on stream, where
-recalls are dense.
+### Follow-up plan, fixed before running
+
+- **Trigger memories.** `selfedit-trigger` and `evict-oldest-trigger` are the same stores
+  with a different extraction purpose: record what happened just before a request and what
+  the same work looks like without one, instead of activity-level habits. Run at 400 / 150
+  on the main set. Comparisons: each against its habit version and against `none`, AUROC and
+  accuracy, all and fresh decisions; and the count of decisions sharing their memory text
+  with an opposite-label decision (199 of 733 fresh for `selfedit`). The purpose text was
+  written once and checked on one user's first three days for shape only, not tuned on
+  scores. Trigger memories are longer, so fewer fit in 150 tokens: a known confound.
+- **Always-on stream** (as planned on 2026-11-28 below): `none`, `evict-lru` and
+  `evict-scored` at 400 / 150, scored by `evaluation.always_on`. Primary reading: average
+  precision, `evict-scored` against `evict-lru`.
 
 ## 2026-11-27: did forgetting ever run? and the plan for the final runs (#12)
 

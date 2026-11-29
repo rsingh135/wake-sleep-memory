@@ -245,3 +245,14 @@ def test_concurrent_conditions_are_registered() -> None:
         assert memory.name == name and memory._sleep_duration == HALF_HOUR
     with pytest.raises(ValueError, match="unknown commit protocol"):
         CacheMemory(llm, policy="lru", commit="hope")
+
+
+def test_trigger_conditions_use_the_trigger_purpose() -> None:
+    from memory.registry import CONDITIONS
+    from memory.selfedit import PURPOSES
+
+    for name in ("selfedit-trigger", "evict-oldest-trigger", "evict-scored-trigger"):
+        memory = CONDITIONS[name]("u", None)
+        assert memory.name == name
+        assert memory._purpose == PURPOSES["trigger"]
+    assert CONDITIONS["selfedit"]("u", None)._purpose == PURPOSES["habit"]

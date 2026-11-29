@@ -57,6 +57,16 @@ CONDITIONS: dict[str, MemoryFactory] = {
     "evict-scored-no-recall": lambda user_id, llm: CacheMemory(
         llm, policy="scored", name="evict-scored-no-recall", config=ImportanceConfig()
     ),
+    # The same stores writing triggers (what precedes a request) instead of activity habits.
+    "selfedit-trigger": lambda user_id, llm: SelfEditMemory(
+        llm, purpose="trigger", name="selfedit-trigger"
+    ),
+    **{
+        f"evict-{policy}-trigger": lambda user_id, llm, policy=policy: CacheMemory(
+            llm, policy=policy, name=f"evict-{policy}-trigger", purpose="trigger"
+        )
+        for policy in ("oldest", "lru", "scored")
+    },
     # Sleep as a background job sharing the store with wake; use with --sleep-interval.
     **{
         f"evict-{policy}-concurrent-{commit}": _concurrent(policy, commit)

@@ -52,6 +52,29 @@ _PURPOSE = (
     "by shared words, so never translate them. Answer with the requested JSON only."
 )
 
+# Same store, different thing written down. The 2026-11-28 runs showed activity-level habits
+# reach decisions of both labels unchanged: they say which activity is assistant-prone, not
+# which moment in it. This purpose asks for what happens just before a request instead.
+TRIGGER_PURPOSE = (
+    "You keep a short memory of one person's computer habits, for an assistant that must "
+    "decide, minute by minute, whether this person is about to turn to an AI chatbot and for "
+    "what. Most of the time they keep working without asking, even in work where they "
+    "sometimes ask. So each memory records a trigger: what they were looking at or had just "
+    "done in the few minutes right before they asked, and what they asked for (e.g. "
+    "'在WPS写报告时，刚粘贴一段英文原文后，常请AI翻译'). Where it is visible, also record what "
+    "the same work looks like when they carry on without asking (e.g. 'scrolls and "
+    "highlights a PDF for long stretches without asking'). Do not write memories that only "
+    "say an application or kind of work often involves AI: say what sets the moments they "
+    "ask apart from the rest of that work. Never record timing statistics (times of day, "
+    "how often, how long ago) or one-off details such as a single file, page or question. "
+    "Each memory is one short sentence written in the same language as the activity it "
+    "comes from (Chinese activity gives a Chinese memory), keeping app names and key task "
+    "words exactly as they appear: memories are matched to new activity by shared words, so "
+    "never translate them. Answer with the requested JSON only."
+)
+
+PURPOSES = {"habit": _PURPOSE, "trigger": TRIGGER_PURPOSE}
+
 EXTRACT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -112,8 +135,13 @@ class SelfEditMemory:
         batch_size: int = 50,
         context_events: int = 5,
         relevance: Relevance | None = None,
+        purpose: str = "habit",
+        name: str | None = None,
     ) -> None:
         self._llm = llm
+        if name:
+            self.name = name
+        self._purpose = PURPOSES[purpose]
         self._relevance = relevance or LexicalRelevance()
         self._batch_size = batch_size
         self._context_events = context_events
@@ -158,7 +186,7 @@ class SelfEditMemory:
         )
         completion = self._llm.complete(
             model=EXTRACT_MODEL,
-            system=_PURPOSE,
+            system=self._purpose,
             prompt=prompt,
             schema=EXTRACT_SCHEMA,
             max_tokens=2048,
@@ -224,7 +252,7 @@ class SelfEditMemory:
             return  # nothing to rewrite: skip the call instead of re-billing the same store
         completion = self._llm.complete(
             model=SLEEP_MODEL,
-            system=_PURPOSE,
+            system=self._purpose,
             prompt=(
                 "## Current memory\n"
                 + "\n".join(
