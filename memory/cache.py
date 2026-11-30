@@ -50,13 +50,14 @@ anyway), ``lost_writes``, ``lost_recalls``, ``aborted_evictions`` and ``commits_
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 from harness.llm import LLM
-from memory.base import DecisionContext, Observation
+from memory.base import DecisionContext, Observation, approx_tokens
 from memory.importance import ImportanceConfig, forget, score_importance
 from memory.items import MemoryItem, store_tokens
 from memory.selfedit import SelfEditMemory
@@ -92,6 +93,37 @@ def evict(
 
 COMMITS = ("overwrite", "validate", "invalidate")
 
+# With an archive, recall spends up to this share of its budget on notes before it adds
+# passages of the raw record the notes were written from; what is left goes to more notes.
+NOTE_SHARE = 0.5
+PASSAGE_TOKENS = 120
+_SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+")
+
+
+@dataclass(frozen=True)
+class Passage:
+    """A short stretch of the raw record, kept so details a note left out can be read back."""
+
+    batch: str
+    start: datetime
+    text: str
+
+
+def passages(text: str, limit: int = PASSAGE_TOKENS) -> list[str]:
+    """Split one rendered observation into pieces of about ``limit`` tokens, on line breaks
+    and sentence ends where there are any, so a long turn can be quoted in part."""
+    pieces: list[str] = []
+    current = ""
+    for part in (p for line in text.splitlines() for p in _SENTENCE_END.split(line) if p.strip()):
+        if current and approx_tokens(current + " " + part) > limit:
+            pieces.append(current)
+            current = part
+        else:
+            current = f"{current} {part}".strip()
+    if current:
+        pieces.append(current)
+    return pieces
+
 
 @dataclass
 class _RunningSleep:
@@ -114,6 +146,7 @@ class CacheMemory(SelfEditMemory):
         config: ImportanceConfig | None = None,
         sleep_duration: timedelta = timedelta(0),
         commit: str = "validate",
+        archive: bool = False,
         **selfedit_kwargs: Any,
     ) -> None:
         if policy not in POLICIES:
@@ -127,6 +160,13 @@ class CacheMemory(SelfEditMemory):
         self._sleep_duration = sleep_duration
         self._commit_protocol = commit
         self._running: _RunningSleep | None = None
+        # Archive: eviction demotes a note instead of deleting it, and the raw record is kept
+        # in passages. The store stays the working set (what every wake call reads and can
+        # edit); the archive is only reached by recall, and a demoted note that is recalled
+        # is promoted back, as a hit in a lower cache level would be.
+        self._archive = archive
+        self.archived: list[MemoryItem] = []
+        self.raw: dict[str, list[Passage]] = {}
 
     # --- wake: every entry point first lands a sleep that has finished by then --------------
 
@@ -137,7 +177,79 @@ class CacheMemory(SelfEditMemory):
     def recall(self, ctx: DecisionContext, budget_tokens: int) -> str:
         self._land(ctx.time)
         self._replan(ctx.time)
-        return super().recall(ctx, budget_tokens)
+        if not self._archive:
+            return super().recall(ctx, budget_tokens)
+        return self._recall_with_archive(ctx, budget_tokens)
+
+    def _extract(self) -> None:
+        if self._archive and self._buffer:
+            self._batch_id = f"b{len(self.raw) + 1}"
+            self.raw[self._batch_id] = [
+                Passage(self._batch_id, e.start, piece)
+                for e in self._buffer
+                for piece in passages(e.render())
+            ]
+        super()._extract()
+        self._batch_id = None
+
+    def _demote(self, items: Sequence[MemoryItem]) -> None:
+        if self._archive:
+            self.archived.extend(items)
+            self.stats["demotions"] += len(items)
+
+    def _recall_with_archive(self, ctx: DecisionContext, budget_tokens: int) -> str:
+        """Notes from the store and the archive ranked together, then passages of the raw
+        record behind the notes shown, ranked against the same query."""
+        query = ctx.query_text
+        pool = [*self.items, *self.archived]
+        if not pool:
+            return ""
+        scores = self._relevance.scores(query, [item.text for item in pool])
+        ranked = [pool[i] for i in sorted(range(len(pool)), key=lambda i: -scores[i])]
+
+        heading = "From the conversations those notes were written from:"
+        shown: list[MemoryItem] = []
+        used = 0
+
+        def take_notes(limit: int) -> None:
+            nonlocal used
+            for item in ranked[len(shown) :]:
+                if used + item.tokens > limit:
+                    break
+                shown.append(item)
+                used += item.tokens
+
+        take_notes(int(budget_tokens * NOTE_SHARE))
+        batches = {b for item in shown for b in item.sources}
+        candidates = [p for b in sorted(batches) for p in self.raw.get(b, [])]
+        quoted: list[Passage] = []
+        if candidates:
+            p_scores = self._relevance.scores(query, [p.text for p in candidates])
+            spent = approx_tokens(heading) + 1
+            for i in sorted(range(len(candidates)), key=lambda i: -p_scores[i]):
+                cost = approx_tokens(f"> {candidates[i].text}") + 1
+                if p_scores[i] <= 0 or used + spent + cost > budget_tokens:
+                    break
+                quoted.append(candidates[i])
+                spent += cost
+            if quoted:
+                used += spent
+        take_notes(budget_tokens)
+
+        archived_ids = {id(item) for item in self.archived}
+        promoted = [item for item in shown if id(item) in archived_ids]
+        if promoted:
+            self.archived = [
+                item for item in self.archived if id(item) not in set(map(id, promoted))
+            ]
+            self.items.extend(promoted)
+            self.stats["promotions"] += len(promoted)
+            self._changed = True
+        lines = self._show(shown, ctx.time)
+        if not quoted:
+            return lines
+        quoted.sort(key=lambda p: p.start)
+        return "\n".join([lines, heading, *(f"> {p.text}" for p in quoted)])
 
     def _show(self, items: Sequence[MemoryItem], at: datetime) -> str:
         if self._running is not None:
@@ -217,6 +329,7 @@ class CacheMemory(SelfEditMemory):
             self.stats["lost_recalls"] += sum(live[i].recalls - running.seen[i][1] for i in changed)
             self.stats["evicted_in_use"] += len(changed & running.evicted)
             self.stats["items_cut"] += len(running.evicted & live.keys())
+            self._demote([live[i] for i in sorted(running.evicted & live.keys())])
             self.items = running.kept
         else:
             self.stats["aborted_evictions"] += len(changed & running.evicted)
@@ -226,5 +339,6 @@ class CacheMemory(SelfEditMemory):
                     current.importance = item.importance
             gone = (running.evicted & live.keys()) - changed
             self.stats["items_cut"] += len(gone)
+            self._demote([item for item in self.items if item.id in gone])
             self.items = [item for item in self.items if item.id not in gone]
         self.stats["commits_over_budget"] += self.store_tokens > running.budget

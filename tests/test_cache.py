@@ -256,3 +256,99 @@ def test_trigger_conditions_use_the_trigger_purpose() -> None:
         assert memory.name == name
         assert memory._purpose == PURPOSES["trigger"]
     assert CONDITIONS["selfedit"]("u", None)._purpose == PURPOSES["habit"]
+
+
+def _chat_memory(**kw):
+    """An archive store over three one-turn conversations; each turn becomes one note."""
+    import json
+    from dataclasses import dataclass
+    from datetime import datetime, timedelta
+
+    from harness.llm import Completion, Usage
+    from memory.cache import CacheMemory
+
+    @dataclass(frozen=True)
+    class Turn:
+        start: datetime
+        text: str
+
+        def render(self) -> str:
+            return self.text
+
+        @property
+        def query_text(self) -> str:
+            return self.text
+
+    class NoteTaker:
+        def complete(self, *, model, system, prompt, **_):
+            new = prompt.split("## New activity (oldest first)\n")[1].split("\n\n## Task")[0]
+            note = new.splitlines()[0].removeprefix("- ").split(".")[0]
+            ops = {"operations": [{"op": "ADD", "id": "", "text": note}]}
+            return Completion(text=json.dumps(ops), model=model, usage=Usage())
+
+    budget = kw.pop("budget", 10**6)
+    memory = CacheMemory(NoteTaker(), policy="oldest", purpose="chat", **kw)
+    day = datetime(2023, 5, 1, 9)
+    turns = [
+        "The user bought a red kettle. It cost 40 dollars at the market on Elm Street.",
+        "The user adopted a grey cat. The cat is called Miso and hates the vacuum cleaner.",
+        "The user started pottery lessons. The teacher is Ana and the studio is by the river.",
+    ]
+    for k, text in enumerate(turns):
+        at = day + timedelta(days=k)
+        memory.observe(Turn(at, text))
+        memory.consolidate(at + timedelta(hours=1), budget)
+    return memory, day
+
+
+def test_passages_split_long_text_and_keep_short_text_whole() -> None:
+    from memory.cache import passages
+
+    assert passages("One short line.") == ["One short line."]
+    parts = passages("First sentence here. " * 40, limit=30)
+    assert len(parts) > 3 and all(p.startswith("First sentence") for p in parts)
+    assert passages("") == []
+
+
+def test_archive_demotes_instead_of_deleting_and_promotes_on_recall() -> None:
+    from datetime import timedelta
+
+    from memory.base import DecisionContext
+
+    memory, day = _chat_memory(archive=True, budget=12)
+    # The store only fits the newest note; the two older ones were demoted, not lost.
+    assert [i.text for i in memory.items] == ["The user started pottery lessons"]
+    assert len(memory.archived) == 2 and memory.stats["demotions"] == 2
+
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="What colour is the kettle?")
+    out = memory.recall(ctx, 200)
+    assert out.splitlines()[0] == "- The user bought a red kettle"
+    assert memory.stats["promotions"] >= 1
+    assert "The user bought a red kettle" in [i.text for i in memory.items]
+    assert all(i.text != "The user bought a red kettle" for i in memory.archived)
+
+
+def test_archive_recall_quotes_details_the_note_left_out() -> None:
+    from datetime import timedelta
+
+    from memory.base import DecisionContext, approx_tokens
+
+    memory, day = _chat_memory(archive=True)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="How much did the kettle cost?")
+    out = memory.recall(ctx, 120)
+    assert "40 dollars" in out and "> " in out
+    assert all("40 dollars" not in i.text for i in memory.items)  # only the raw record has it
+    assert approx_tokens(out) <= 120
+    # Too small a budget for any note: nothing, and no stray heading.
+    assert memory.recall(ctx, 3) == ""
+
+
+def test_without_archive_eviction_still_deletes_and_recall_is_notes_only() -> None:
+    from datetime import timedelta
+
+    from memory.base import DecisionContext
+
+    memory, day = _chat_memory(budget=12)
+    assert len(memory.items) == 1 and memory.archived == [] and memory.raw == {}
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="How much did the kettle cost?")
+    assert "40 dollars" not in memory.recall(ctx, 200)

@@ -110,6 +110,7 @@ uv run python -m longmemeval.judge runs/lme-full --variant s
 | `full` | every session, the oldest dropped until the rest fit `--history-budget` |
 | `evidence` | only the sessions marked as evidence: perfect retrieval, the ceiling |
 | `memory-lru`, `memory-oldest` | notes our memory harness wrote while reading the sessions, recalled for the question |
+| `memory-lru-archive`, `memory-oldest-archive` | the same, but evicted notes go to an archive recall can still reach, and recall quotes the raw conversation behind the notes it shows |
 
 - `--model` picks the answering model.
 - **Held-out questions.** Runs use the `dev` split by default: 150 questions, every type in

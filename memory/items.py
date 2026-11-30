@@ -27,6 +27,8 @@ class MemoryItem(BaseModel):
     last_recalled: datetime | None = None
     importance: float | None = None  # LLM-judged, 0..1; None until scored at sleep
     version: int = 1  # bumped by every write to the item; a recall is a read and leaves it
+    # Ids of the raw batches this item was written from, when the store keeps an archive.
+    sources: list[str] = Field(default_factory=list)
 
     @property
     def line(self) -> str:
