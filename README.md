@@ -166,6 +166,19 @@ harness-ruler tokens, which can undercount a model's own tokenizer: if the serve
 prompt as too long, lower it and note the value used. Responses are cached in
 `runs/llm_cache.sqlite`, so a rerun after a failure only pays for what is missing.
 
+- **Reasoning models.** `--effort` (for example `minimal`) is sent as the reasoning effort
+  and recorded in `config.json`. Reasoning tokens count against the 1,024-token answer cap,
+  so set it for any model that reasons by default. Use one effort for every run that will
+  be compared.
+- **Service tier.** `HARNESS_OPENAI_SERVICE_TIER` (in `.env` or the environment) picks the
+  endpoint's queue, e.g. `balanced`. `flex` is served only as background responses, so the
+  harness submits each request and polls it until done: give such runs more `--workers`.
+- **A judge outside the harness** (for example Claude Code subagents):
+  `uv run python -m longmemeval.judge_external export RUN_DIR` writes the judge prompts in
+  batches. The judge answers each prompt in a `batch-NNN.verdicts.jsonl`, and
+  `... judge_external score RUN_DIR --judge "<name>"` scores those replies the way
+  `longmemeval.judge` does.
+
 ## Your own screen, as a qualitative check
 
 [screenpipe](https://github.com/screenpipe/screenpipe) records your screen locally into

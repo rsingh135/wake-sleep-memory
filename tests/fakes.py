@@ -27,13 +27,22 @@ class FakeLLM:
         self.prompts: list[str] = []
         self.systems: list[str] = []
         self.schemas: list[dict[str, Any] | None] = []
+        self.efforts: list[str | None] = []
 
     def complete(
-        self, *, model: str, system: str, prompt: str, schema: Any = None, **_: Any
+        self,
+        *,
+        model: str,
+        system: str,
+        prompt: str,
+        schema: Any = None,
+        effort: str | None = None,
+        **_: Any,
     ) -> Completion:
         self.prompts.append(prompt)
         self.systems.append(system)
         self.schemas.append(schema)
+        self.efforts.append(effort)
         return Completion(text=self.reply, model=model, usage=Usage(input_tokens=10))
 
 
