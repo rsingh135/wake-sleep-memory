@@ -30,10 +30,9 @@ from datetime import datetime
 from typing import Any
 
 from harness.llm import DECISION_MODEL, LLM, SLEEP_MODEL, Completion
-from memory.base import DecisionContext
+from memory.base import DecisionContext, Observation
 from memory.items import MemoryItem, store_tokens
 from memory.relevance import LexicalRelevance, Relevance
-from pab.loader import Event
 
 # Wake extraction runs every batch (hundreds of calls per run), so it uses the cheap model;
 # the sleep rewrite runs once per day per user.
@@ -73,7 +72,25 @@ TRIGGER_PURPOSE = (
     "never translate them. Answer with the requested JSON only."
 )
 
-PURPOSES = {"habit": _PURPOSE, "trigger": TRIGGER_PURPOSE}
+# Conversations instead of screen activity (LongMemEval): the memory holds dated facts to answer
+# questions from, not habits that predict a request.
+CHAT_PURPOSE = (
+    "You keep a memory of what one user and an assistant have said to each other across "
+    "many conversations, so that the assistant can later answer the user's questions about "
+    "them. Each memory is one short, self-contained sentence recording something worth "
+    "recalling: a fact about the user (events, plans, purchases, people, places, "
+    "preferences, amounts, counts), or something specific the assistant told or recommended "
+    "to the user. Begin each memory with the date of the conversation it comes from, as "
+    "[YYYY-MM-DD], and keep names, numbers and dates exactly as they were said. When a later "
+    "conversation changes a fact, UPDATE its memory to the new value and the new date, and "
+    "keep the earlier value in a few words ('previously ...'). Do not record small talk. "
+    "Write in the language of the conversation. Answer with the requested JSON only."
+)
+
+PURPOSES = {"habit": _PURPOSE, "trigger": TRIGGER_PURPOSE, "chat": CHAT_PURPOSE}
+# What one stored memory is called in the extraction task. The habit wording is kept byte for
+# byte: the response cache is keyed on the prompt.
+_UNIT = {"chat": "memory"}
 
 EXTRACT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -122,7 +139,7 @@ def _finished(completion: Completion) -> bool:
     return completion.stop_reason in (None, "end_turn")
 
 
-def _lines(events: Sequence[Event]) -> str:
+def _lines(events: Sequence[Observation]) -> str:
     return "\n".join(f"- {e.render()}" for e in events) or "(none)"
 
 
@@ -137,16 +154,19 @@ class SelfEditMemory:
         relevance: Relevance | None = None,
         purpose: str = "habit",
         name: str | None = None,
+        model: str | None = None,
     ) -> None:
         self._llm = llm
         if name:
             self.name = name
         self._purpose = PURPOSES[purpose]
+        self._unit = _UNIT.get(purpose, "habit")
+        self._extract_model = model or EXTRACT_MODEL
         self._relevance = relevance or LexicalRelevance()
         self._batch_size = batch_size
         self._context_events = context_events
-        self._buffer: list[Event] = []
-        self._context: list[Event] = []
+        self._buffer: list[Observation] = []
+        self._context: list[Observation] = []
         self.items: list[MemoryItem] = []
         self._next_id = 1
         self._changed = False  # any operation applied since the last sleep
@@ -163,7 +183,7 @@ class SelfEditMemory:
 
     # --- wake ---------------------------------------------------------------------------
 
-    def observe(self, event: Event) -> None:
+    def observe(self, event: Observation) -> None:
         self._buffer.append(event)
         if len(self._buffer) >= self._batch_size:
             self._extract()
@@ -178,14 +198,15 @@ class SelfEditMemory:
                 "## Earlier activity (already processed; context only)\n" + _lines(self._context),
                 "## New activity (oldest first)\n" + _lines(batch),
                 "## Task\n"
-                "Update the memory from the new activity. ADD a new habit (empty id); UPDATE an "
+                f"Update the memory from the new activity. ADD a new {self._unit} (empty id); "
+                "UPDATE an "
                 "existing memory's text (by id) when new evidence refines or contradicts it; "
                 "DELETE a memory (by id, empty text) that is now clearly wrong. Return an empty "
                 "list if the new activity teaches nothing new.",
             ]
         )
         completion = self._llm.complete(
-            model=EXTRACT_MODEL,
+            model=self._extract_model,
             system=self._purpose,
             prompt=prompt,
             schema=EXTRACT_SCHEMA,
@@ -350,7 +371,7 @@ class SelfEditMemory:
     def recall(self, ctx: DecisionContext, budget_tokens: int) -> str:
         if not self.items:
             return ""
-        query = "\n".join(f"{e.application} {e.window} {e.summary}" for e in ctx.recent)
+        query = ctx.query_text
         scores = self._relevance.scores(query, [item.text for item in self.items])
         order = sorted(range(len(self.items)), key=lambda i: -scores[i])
         shown: list[MemoryItem] = []

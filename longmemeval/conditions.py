@@ -1,21 +1,29 @@
 """What history the answering model is shown: the seam between LongMemEval conditions.
 
 A condition turns one question's sessions into the history text of the answer prompt, within
-a token budget. The three here use no memory harness; a memory-backed condition reads the
-sessions in order and returns what it recalls for the question.
+a token budget. ``none``, ``full`` and ``evidence`` use no memory harness; the ``memory-*``
+conditions read the sessions in order and return what the harness recalls for the question.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Protocol
 
+from harness.llm import LLM
 from longmemeval.loader import Instance, Session
-from memory.base import approx_tokens
+from memory.base import DecisionContext, MemoryModule, approx_tokens
+from memory.cache import CacheMemory
+
+SESSIONS_HEADING = "Past conversations (oldest first)"
+NOTES_HEADING = "Your notes from past conversations"
 
 
 class Condition(Protocol):
     name: str
+    heading: str  # what the history section of the answer prompt is called
 
     def history(self, instance: Instance, budget_tokens: int) -> str:
         """History text for the answer prompt, at most ``budget_tokens`` by ``approx_tokens``."""
@@ -47,6 +55,7 @@ class NoHistory:
     """The question alone: what the model answers from nothing."""
 
     name = "none"
+    heading = SESSIONS_HEADING
 
     def history(self, instance: Instance, budget_tokens: int) -> str:
         return ""
@@ -56,6 +65,7 @@ class FullHistory:
     """Every session in the prompt, the oldest dropped when they do not fit."""
 
     name = "full"
+    heading = SESSIONS_HEADING
 
     def history(self, instance: Instance, budget_tokens: int) -> str:
         return _render(newest_that_fit(instance.sessions, budget_tokens))
@@ -65,6 +75,7 @@ class EvidenceOnly:
     """Only the sessions the dataset marks as evidence: perfect retrieval, the ceiling."""
 
     name = "evidence"
+    heading = SESSIONS_HEADING
 
     def history(self, instance: Instance, budget_tokens: int) -> str:
         wanted = set(instance.answer_session_ids)
@@ -73,8 +84,80 @@ class EvidenceOnly:
         )
 
 
-CONDITIONS: dict[str, Callable[[], Condition]] = {
-    "none": NoHistory,
-    "full": FullHistory,
-    "evidence": EvidenceOnly,
+@dataclass(frozen=True)
+class ChatTurn:
+    """One turn of a conversation, as a memory module sees it."""
+
+    start: datetime
+    role: str
+    content: str
+
+    def render(self) -> str:
+        return f"{self.start:%Y-%m-%d %H:%M} | {self.role}: {self.content}"
+
+    @property
+    def query_text(self) -> str:
+        return self.content
+
+
+def turns_of(session: Session) -> list[ChatTurn]:
+    """The session's turns in order; each a second after the last, so times keep the order."""
+    return [
+        ChatTurn(session.date + timedelta(seconds=i), t.role, t.content)
+        for i, t in enumerate(session.turns)
+    ]
+
+
+class MemoryHarness:
+    """The wake/sleep memory in place of the history: it reads every session in order,
+    sleeping after each conversation, and the answering model sees only what it recalls for
+    the question. ``budget_tokens`` is the recall budget; the store has its own."""
+
+    heading = NOTES_HEADING
+
+    def __init__(
+        self, name: str, make_memory: Callable[[], MemoryModule], store_budget: int
+    ) -> None:
+        self.name = name
+        self._make_memory = make_memory
+        self._store_budget = store_budget
+
+    def remember(self, instance: Instance) -> MemoryModule:
+        memory = self._make_memory()
+        for session in instance.sessions:
+            for turn in turns_of(session):
+                memory.observe(turn)
+            memory.consolidate(session.date + timedelta(hours=1), self._store_budget)
+        return memory
+
+    def history(self, instance: Instance, budget_tokens: int) -> str:
+        ctx = DecisionContext(
+            instance.question_id, instance.question_date, recent=[], query=instance.question
+        )
+        return self.remember(instance).recall(ctx, budget_tokens)
+
+
+# (llm, answering model, store budget) -> condition. The no-harness ones use none of them.
+ConditionFactory = Callable[[LLM, str, int], Condition]
+
+
+def _memory(policy: str) -> ConditionFactory:
+    def make(llm: LLM, model: str, store_budget: int) -> Condition:
+        return MemoryHarness(
+            f"memory-{policy}",
+            # The model under test also writes the notes: the harness gets no stronger model.
+            lambda: CacheMemory(llm, policy=policy, purpose="chat", model=model, batch_size=20),
+            store_budget,
+        )
+
+    return make
+
+
+CONDITIONS: dict[str, ConditionFactory] = {
+    "none": lambda llm, model, store_budget: NoHistory(),
+    "full": lambda llm, model, store_budget: FullHistory(),
+    "evidence": lambda llm, model, store_budget: EvidenceOnly(),
+    # Our memory harness: notes written during the conversations, evicted to a store budget.
+    "memory-lru": _memory("lru"),
+    "memory-oldest": _memory("oldest"),
 }

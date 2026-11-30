@@ -56,11 +56,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from harness.llm import LLM
-from memory.base import DecisionContext
+from memory.base import DecisionContext, Observation
 from memory.importance import ImportanceConfig, forget, score_importance
 from memory.items import MemoryItem, store_tokens
 from memory.selfedit import SelfEditMemory
-from pab.loader import Event
 
 # Sort keys: the item with the smallest key is evicted first.
 EvictionKey = Callable[[MemoryItem], Any]
@@ -131,7 +130,7 @@ class CacheMemory(SelfEditMemory):
 
     # --- wake: every entry point first lands a sleep that has finished by then --------------
 
-    def observe(self, event: Event) -> None:
+    def observe(self, event: Observation) -> None:
         self._land(event.start)
         super().observe(event)
 

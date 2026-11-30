@@ -21,7 +21,7 @@ import typer
 from pydantic import BaseModel
 
 from harness.llm import DECISION_MODEL, LLM, Usage, default_llm
-from longmemeval.conditions import CONDITIONS, Condition
+from longmemeval.conditions import CONDITIONS, SESSIONS_HEADING, Condition
 from longmemeval.loader import (
     DATA_DIR,
     FILES,
@@ -55,10 +55,10 @@ class Answer(BaseModel):
     from_cache: bool = False
 
 
-def build_prompt(instance: Instance, history: str) -> str:
+def build_prompt(instance: Instance, history: str, heading: str = SESSIONS_HEADING) -> str:
     return "\n\n".join(
         [
-            "## Past conversations (oldest first)\n" + (history or "(none)"),
+            f"## {heading}\n" + (history or "(none)"),
             f"## Today\n{instance.question_date:%Y-%m-%d (%a) %H:%M}",
             "## Question\n" + instance.question,
         ]
@@ -78,7 +78,7 @@ def answer(
     completion = llm.complete(
         model=model,
         system=SYSTEM,
-        prompt=build_prompt(instance, history),
+        prompt=build_prompt(instance, history, condition.heading),
         max_tokens=max_tokens,
         tag="lme_answer",
     )
@@ -136,8 +136,14 @@ def main(
     n: Annotated[int, typer.Option(help="Fewer questions from the split; 0 means all of it.")] = 0,
     model: Annotated[str, typer.Option(help="Model that answers.")] = DECISION_MODEL,
     history_budget: Annotated[
-        int, typer.Option(help="History tokens shown per question (harness ruler).")
+        int,
+        typer.Option(
+            help="Tokens shown per question (harness ruler): sessions, or recalled notes."
+        ),
     ] = 100_000,
+    store_budget: Annotated[
+        int, typer.Option(help="memory-* conditions: tokens the note store is cut to at sleep.")
+    ] = 4000,
     data_dir: Annotated[Path, typer.Option()] = DATA_DIR,
     workers: Annotated[int, typer.Option(help="Questions answered in parallel.")] = 8,
 ) -> None:
@@ -156,10 +162,11 @@ def main(
             "run whose method is already fixed"
         )
     instances = subsample(split(load(path), split_name), n)
+    llm = default_llm()
     answers = run(
-        default_llm(),
+        llm,
         instances,
-        CONDITIONS[condition](),
+        CONDITIONS[condition](llm, model, store_budget),
         model=model,
         history_budget=history_budget,
         workers=workers,
@@ -177,6 +184,7 @@ def main(
                 "n": len(instances),
                 "questions_fingerprint": fingerprint(instances),
                 "history_budget": history_budget,
+                "store_budget": store_budget if condition.startswith("memory-") else None,
             },
             indent=2,
         )
