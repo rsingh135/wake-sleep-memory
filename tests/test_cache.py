@@ -352,3 +352,71 @@ def test_without_archive_eviction_still_deletes_and_recall_is_notes_only() -> No
     assert len(memory.items) == 1 and memory.archived == [] and memory.raw == {}
     ctx = DecisionContext("u", day + timedelta(days=9), [], query="How much did the kettle cost?")
     assert "40 dollars" not in memory.recall(ctx, 200)
+
+
+def test_passages_cut_a_long_unpunctuated_line_between_words() -> None:
+    from memory.base import approx_tokens
+    from memory.cache import passages
+
+    parts = passages("alpha, beta, gamma, delta " * 100, limit=30)
+    assert len(parts) > 10 and all(approx_tokens(p) <= 30 for p in parts)
+    assert " ".join(parts) == ("alpha, beta, gamma, delta " * 100).strip()
+
+
+def test_a_quote_from_the_middle_of_a_turn_says_when_and_who() -> None:
+    import json
+    from datetime import datetime, timedelta
+
+    from harness.llm import Completion, Usage
+    from longmemeval.conditions import ChatTurn
+    from memory.base import DecisionContext
+    from memory.cache import CacheMemory
+
+    class NoteTaker:
+        def complete(self, *, model, **_):
+            ops = {"operations": [{"op": "ADD", "id": "", "text": "Talked about a trip to Lisbon"}]}
+            return Completion(text=json.dumps(ops), model=model, usage=Usage())
+
+    filler = "We compared a great many ordinary hotels near the old town. " * 12
+    content = (
+        "Here is the Lisbon trip plan. "
+        + filler
+        + "The Lisbon tram ticket costs 3 euros. "
+        + filler
+        + "The Lisbon trip ends at the Belem tower."
+    )
+    at = datetime(2023, 5, 1, 9)
+    memory = CacheMemory(NoteTaker(), policy="oldest", purpose="chat", archive=True)
+    memory.observe(ChatTurn(at, "assistant", content))
+    memory.consolidate(at + timedelta(hours=1), 10**6)
+
+    ctx = DecisionContext("u", at + timedelta(days=9), [], query="Lisbon trip tram ticket tower")
+    quotes = [line for line in memory.recall(ctx, 400).splitlines() if line.startswith("> ")]
+    tram = next(q for q in quotes if "3 euros" in q)
+    assert tram.startswith("> 2023-05-01 09:00 | assistant: … ")
+    # Pieces of one turn come out in the order they were said, whatever their rank.
+    said = [k for q in quotes for k, mark in enumerate(("plan", "3 euros", "Belem")) if mark in q]
+    assert said == [0, 1, 2]
+    assert quotes[0].startswith("> 2023-05-01 09:00 | assistant: Here is the Lisbon trip plan.")
+
+
+def test_overwrite_does_not_drop_a_promoted_note_from_both_levels() -> None:
+    from datetime import timedelta
+
+    from memory.base import DecisionContext
+
+    memory, day = _chat_memory(
+        archive=True, budget=12, sleep_duration=timedelta(hours=2), commit="overwrite"
+    )
+    assert [i.text for i in memory.archived] == ["The user bought a red kettle"]
+    # The last sleep is still running; a recall promotes the kettle note into the store.
+    during = day + timedelta(days=2, hours=1, minutes=30)
+    memory.recall(DecisionContext("u", during, [], query="What colour is the kettle?"), 200)
+    assert "The user bought a red kettle" in [i.text for i in memory.items]
+
+    memory._land(day + timedelta(days=9))
+    assert [i.text for i in memory.items] == ["The user started pottery lessons"]
+    assert sorted(i.text for i in memory.archived) == [
+        "The user adopted a grey cat",
+        "The user bought a red kettle",
+    ]

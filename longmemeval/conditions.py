@@ -92,8 +92,13 @@ class ChatTurn:
     role: str
     content: str
 
+    @property
+    def label(self) -> str:
+        """When the turn was said and by whom: what a quote from its middle has to repeat."""
+        return f"{self.start:%Y-%m-%d %H:%M} | {self.role}"
+
     def render(self) -> str:
-        return f"{self.start:%Y-%m-%d %H:%M} | {self.role}: {self.content}"
+        return f"{self.label}: {self.content}"
 
     @property
     def query_text(self) -> str:
