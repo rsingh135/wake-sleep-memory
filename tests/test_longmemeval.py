@@ -123,6 +123,97 @@ def test_run_round_trips_answers_in_the_benchmark_format(tmp_path: Path) -> None
     assert first["question_id"] == "a" and first["hypothesis"] == "blue"
 
 
+def test_answer_and_run_pass_the_reasoning_effort_to_the_model() -> None:
+    llm = FakeLLM("blue")
+    none = CONDITIONS["none"](None, "m", 0)
+    answer(llm, instance(), none, model="m", history_budget=1, effort="minimal")
+    run(llm, [instance(qid="a")], none, model="m", history_budget=1, effort="low")
+    answer(llm, instance(), none, model="m", history_budget=1)
+    print("efforts seen by the model:", llm.efforts)
+    assert llm.efforts == ["minimal", "low", None]
+
+
+def _write_run(run_dir: Path, qids: list[str], hypothesis: str = "blue") -> dict[str, Instance]:
+    instances = {q: instance(qid=q) for q in qids}
+    answers = run(
+        FakeLLM(hypothesis),
+        list(instances.values()),
+        CONDITIONS["none"](None, "m", 0),
+        model="m",
+        history_budget=1,
+    )
+    write_answers(answers, run_dir / "answers.jsonl")
+    return instances
+
+
+def _write_verdicts(path: Path, replies: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(json.dumps({"question_id": q, "reply": r}) + "\n" for q, r in replies.items())
+    )
+
+
+def test_external_judge_exports_our_prompts_in_batches(tmp_path: Path) -> None:
+    from longmemeval.judge import SYSTEM
+    from longmemeval.judge_external import export_batches
+
+    instances = _write_run(tmp_path, ["a", "b", "c_abs"])
+    batches = export_batches(tmp_path, instances, batch_size=2)
+    print("batches:", [p.name for p in batches])
+    assert [p.name for p in batches] == ["batch-000.jsonl", "batch-001.jsonl"]
+    rows = [json.loads(line) for p in batches for line in p.read_text().splitlines()]
+    assert [r["question_id"] for r in rows] == ["a", "b", "c_abs"]
+    assert rows[2]["prompt"] == judge_prompt(instances["c_abs"], "blue")
+    assert (tmp_path / "judge" / "SYSTEM.txt").read_text() == SYSTEM
+    # A smaller re-export leaves no stale batch behind.
+    assert len(export_batches(tmp_path, instances, batch_size=3)) == 1
+    assert sorted(p.name for p in (tmp_path / "judge").glob("batch-*.jsonl")) == ["batch-000.jsonl"]
+
+
+def test_external_judge_scores_replies_with_our_verdict_rule(tmp_path: Path) -> None:
+    from longmemeval.judge_external import score_run
+
+    instances = _write_run(tmp_path, ["a", "b", "c_abs"])
+    _write_verdicts(tmp_path / "judge" / "batch-000.verdicts.jsonl", {"a": "Matches.\nyes"})
+    _write_verdicts(tmp_path / "judge" / "batch-001.verdicts.jsonl", {"b": "no", "c_abs": "unsure"})
+    report = score_run(tmp_path, instances, judge_label="opus-medium")
+    scores = json.loads((tmp_path / "scores.json").read_text())
+    judged = [json.loads(line) for line in (tmp_path / "judged.jsonl").read_text().splitlines()]
+    print("scores.json:", scores)
+    assert scores["judge_model"] == "opus-medium"
+    assert [j["correct"] for j in judged] == [True, False, None]
+    assert report.overall.n == 3 and report.unusable_verdicts == 1
+
+
+@pytest.mark.parametrize(
+    ("replies", "problem"),
+    [
+        ({"a": "yes"}, "no verdict for 1"),
+        ({"a": "yes", "b": "no", "zzz": "yes"}, "not in the run"),
+    ],
+)
+def test_external_judge_refuses_verdicts_that_do_not_match_the_run(
+    tmp_path: Path, replies: dict[str, str], problem: str
+) -> None:
+    from longmemeval.judge_external import VerdictMismatchError, score_run
+
+    instances = _write_run(tmp_path, ["a", "b"])
+    _write_verdicts(tmp_path / "judge" / "batch-000.verdicts.jsonl", replies)
+    with pytest.raises(VerdictMismatchError, match=problem):
+        score_run(tmp_path, instances, judge_label="j")
+    assert not (tmp_path / "scores.json").exists()
+
+
+def test_external_judge_refuses_a_question_judged_twice(tmp_path: Path) -> None:
+    from longmemeval.judge_external import VerdictMismatchError, score_run
+
+    instances = _write_run(tmp_path, ["a"])
+    _write_verdicts(tmp_path / "judge" / "batch-000.verdicts.jsonl", {"a": "yes"})
+    _write_verdicts(tmp_path / "judge" / "batch-001.verdicts.jsonl", {"a": "no"})
+    with pytest.raises(VerdictMismatchError, match="judged twice"):
+        score_run(tmp_path, instances, judge_label="j")
+
+
 @pytest.mark.parametrize(
     ("reply", "verdict"),
     [
