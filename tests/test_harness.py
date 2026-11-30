@@ -375,3 +375,26 @@ def test_decision_query_defaults_to_recent_activity_and_can_be_explicit() -> Non
     assert e.query_text == f"{e.application} {e.window} {e.summary}"
     assert ctx.query_text == f"{e.query_text}\n{e.query_text}"
     assert DecisionContext("u", datetime(2025, 1, 1), [e], query="q?").query_text == "q?"
+
+
+def test_reasoning_gets_room_on_top_of_the_answer_cap_without_changing_the_cache_key(
+    tmp_path,
+) -> None:
+    from harness.llm import REASONING_ROOM, OpenAICompatLLM
+
+    client = _FakeOpenAI("ok")
+    llm = OpenAICompatLLM(
+        ResponseCache(tmp_path / "c.sqlite"), CostLog(tmp_path / "cost.jsonl"), client
+    )
+    sent = []
+    for effort in (None, "minimal", "medium"):
+        llm.complete(model="m", system="s", prompt="p", max_tokens=1000, effort=effort)
+        sent.append(client.calls[-1]["max_tokens"])
+    assert sent == [1000, 1000, 1000 + REASONING_ROOM["medium"]]
+    # The room is not part of the request identity: changing it later keeps cached answers.
+    REASONING_ROOM["medium"] += 1
+    try:
+        again = llm.complete(model="m", system="s", prompt="p", max_tokens=1000, effort="medium")
+    finally:
+        REASONING_ROOM["medium"] -= 1
+    assert again.from_cache

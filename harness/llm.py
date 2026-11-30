@@ -203,6 +203,12 @@ _PENDING = ("queued", "in_progress")
 # Service tiers an endpoint serves only as background responses that the caller polls (Sail
 # Research's flex tier); every other tier is a synchronous chat completion.
 BACKGROUND_TIERS = frozenset({"flex"})
+# A reasoning model's thinking is billed against the same output cap as its answer, so a cap
+# sized for the answer can be used up before the answer starts. Callers keep passing the room
+# the visible answer needs; this much is added on top for the thinking, by effort. ``minimal``
+# adds nothing, which keeps requests made before this table existed unchanged. The sizes are
+# generous guesses, not measured: a reply that still comes back cut off means raise them.
+REASONING_ROOM = {"low": 8192, "medium": 24576, "high": 49152}
 POLL_SECONDS = 10.0
 # Sail's flex tier may queue a first request for up to an hour; allow twice that.
 BACKGROUND_DEADLINE_SECONDS = 2 * 3600.0
@@ -278,10 +284,13 @@ class OpenAICompatLLM:
         if hit := self._cache.get(key):
             return hit.model_copy(update={"from_cache": True})
 
+        # After the cache key: the room changes only whether a reply is cut off, and cut-off
+        # replies are never cached.
+        sent = {**params, "max_tokens": max_tokens + REASONING_ROOM.get(effort or "", 0)}
         if self._service_tier in BACKGROUND_TIERS:
-            raw, stop_reason, usage = self._background(params)
+            raw, stop_reason, usage = self._background(sent)
         else:
-            raw, stop_reason, usage = self._chat(params)
+            raw, stop_reason, usage = self._chat(sent)
         text = _THINK.sub("", raw).strip()
         completion = Completion(
             text=extract_json(text) if schema else text,
