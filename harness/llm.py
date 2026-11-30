@@ -208,7 +208,7 @@ BACKGROUND_TIERS = frozenset({"flex"})
 # the visible answer needs; this much is added on top for the thinking, by effort. ``minimal``
 # adds nothing, which keeps requests made before this table existed unchanged. The sizes are
 # generous guesses, not measured: a reply that still comes back cut off means raise them.
-REASONING_ROOM = {"low": 8192, "medium": 24576, "high": 49152}
+REASONING_ROOM = {"low": 8192, "medium": 24576, "high": 49152, "max": 65536}
 POLL_SECONDS = 10.0
 # Sail's flex tier may queue a first request for up to an hour; allow twice that.
 BACKGROUND_DEADLINE_SECONDS = 2 * 3600.0
