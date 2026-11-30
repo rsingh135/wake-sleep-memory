@@ -121,6 +121,33 @@ uv run python -m longmemeval.judge runs/lme-full --variant s
   protocol numbers.
 - A memory condition for this benchmark implements `longmemeval.conditions.Condition`.
 
+### Open models
+
+Any model whose name does not start with `claude` is sent to an OpenAI-compatible endpoint.
+Put the endpoint and key in `.env` (gitignored), never in the shell history or a commit:
+
+```
+HARNESS_OPENAI_BASE_URL=https://.../v1
+HARNESS_OPENAI_API_KEY=...
+```
+
+The no-harness baseline for one model, on the fixed 150-question subset (`--n 150`, question
+set `160d15d13ba2`: check the fingerprint the run prints):
+
+```bash
+M=<model name on the endpoint>
+uv run python -m longmemeval.run --condition none     --variant s --n 150 --model $M --name lme-none-$M
+uv run python -m longmemeval.run --condition full     --variant s --n 150 --model $M --name lme-full-$M \
+    --history-budget <tokens the model can hold, minus about 2,000>
+uv run python -m longmemeval.run --condition evidence --variant s --n 150 --model $M --name lme-evidence-$M
+uv run python -m longmemeval.judge runs/lme-full-$M --variant s --model <judge model>
+```
+
+Use the same judge model for every run that will be compared. `--history-budget` is in
+harness-ruler tokens, which can undercount a model's own tokenizer: if the server rejects a
+prompt as too long, lower it and note the value used. Responses are cached in
+`runs/llm_cache.sqlite`, so a rerun after a failure only pays for what is missing.
+
 ## Your own screen, as a qualitative check
 
 [screenpipe](https://github.com/screenpipe/screenpipe) records your screen locally into

@@ -158,3 +158,71 @@ def test_harness_key_comes_from_its_own_variable_or_a_local_env_file(
     assert harness_api_key(env) is None
     monkeypatch.setenv(HARNESS_KEY, "from-env")
     assert harness_api_key(env) == "from-env"
+
+
+class _FakeOpenAI:
+    def __init__(self, content: str, finish: str = "stop") -> None:
+        from types import SimpleNamespace as NS
+
+        self.calls: list[dict] = []
+        reply = NS(
+            choices=[NS(message=NS(content=content), finish_reason=finish)],
+            usage=NS(prompt_tokens=11, completion_tokens=7),
+        )
+
+        def create(**params: object) -> object:
+            self.calls.append(params)
+            return reply
+
+        self.chat = NS(completions=NS(create=create))
+
+
+def test_openai_compat_strips_thinking_extracts_json_and_caches(tmp_path) -> None:
+    from harness.llm import OpenAICompatLLM
+
+    client = _FakeOpenAI('<think>hmm</think>Here you go:\n```json\n{"a": 1}\n```')
+    cost = CostLog(tmp_path / "cost.jsonl")
+    llm = OpenAICompatLLM(ResponseCache(tmp_path / "c.sqlite"), cost, client, base_url="u")
+    schema = {"type": "object"}
+    out = llm.complete(model="glm", system="s", prompt="p", schema=schema)
+    assert out.text == '{"a": 1}'
+    assert out.stop_reason == "end_turn" and out.usage.input_tokens == 11
+    assert "JSON schema" in client.calls[0]["messages"][1]["content"]
+    assert client.calls[0]["messages"][0] == {"role": "system", "content": "s"}
+    again = llm.complete(model="glm", system="s", prompt="p", schema=schema)
+    assert again.from_cache and len(client.calls) == 1
+    # Another endpoint is another model: no cache hit.
+    other = OpenAICompatLLM(ResponseCache(tmp_path / "c.sqlite"), cost, client, base_url="v")
+    assert not other.complete(model="glm", system="s", prompt="p", schema=schema).from_cache
+
+
+def test_openai_compat_does_not_cache_cut_off_replies(tmp_path) -> None:
+    from harness.llm import OpenAICompatLLM
+
+    client = _FakeOpenAI("partial", finish="length")
+    llm = OpenAICompatLLM(
+        ResponseCache(tmp_path / "c.sqlite"), CostLog(tmp_path / "cost.jsonl"), client
+    )
+    assert llm.complete(model="m", system="s", prompt="p").stop_reason == "max_tokens"
+    llm.complete(model="m", system="s", prompt="p")
+    assert len(client.calls) == 2
+
+
+def test_routing_needs_only_the_credentials_it_uses(tmp_path, monkeypatch) -> None:
+    import pytest
+
+    from harness.llm import (
+        OPENAI_COMPAT_KEY,
+        OPENAI_COMPAT_URL,
+        MissingCredentialsError,
+        RoutingLLM,
+        is_claude,
+    )
+
+    assert is_claude("claude-haiku-5-5") and not is_claude("glm-4")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(OPENAI_COMPAT_KEY, raising=False)
+    monkeypatch.delenv(OPENAI_COMPAT_URL, raising=False)
+    llm = RoutingLLM(tmp_path / "runs")
+    with pytest.raises(MissingCredentialsError, match=OPENAI_COMPAT_URL):
+        llm.complete(model="glm-4", system="s", prompt="p")

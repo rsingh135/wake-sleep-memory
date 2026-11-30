@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 from datetime import UTC, datetime
@@ -188,27 +189,112 @@ class MissingCredentialsError(RuntimeError):
     pass
 
 
-# A key for the harness alone. Tools that read ANTHROPIC_API_KEY from the shell (Claude Code
-# among them) do not see it, so experiment runs can be billed to an API key while everything
-# else on the machine keeps its own login.
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+_STOP_REASONS = {"stop": "end_turn", "length": "max_tokens", "content_filter": "refusal"}
+
+
+def extract_json(text: str) -> str:
+    """The outermost ``{...}`` of a reply, for models that wrap JSON in prose or a code fence.
+
+    Returned as is when no braces are found, so the caller's own parsing reports the failure.
+    """
+    start, end = text.find("{"), text.rfind("}")
+    return text[start : end + 1] if 0 <= start < end else text
+
+
+class OpenAICompatLLM:
+    """Any model behind an OpenAI-compatible chat endpoint (open models, hosted or local).
+
+    Structured output is asked for in the prompt and cut out of the reply, because support
+    for a schema parameter differs between servers. ``effort`` has no equivalent and is
+    ignored. Reasoning printed inside ``<think>`` tags is removed from the reply.
+    """
+
+    def __init__(
+        self, cache: ResponseCache, cost_log: CostLog, client: Any, base_url: str = ""
+    ) -> None:
+        self._client = client
+        self._cache = cache
+        self._cost = cost_log
+        self._base_url = base_url
+
+    def complete(
+        self,
+        *,
+        model: str,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any] | None = None,
+        max_tokens: int = 2048,
+        effort: str | None = None,
+        tag: str = "",
+    ) -> Completion:
+        if schema:
+            prompt += (
+                "\n\nReply with one JSON object and nothing else, matching this JSON schema:\n"
+                + json.dumps(schema, ensure_ascii=False)
+            )
+        params: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": 0,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        # The same model name on another server is another model: key on the endpoint too.
+        key = request_key({"provider": "openai-compat", "base_url": self._base_url, **params})
+        if hit := self._cache.get(key):
+            return hit.model_copy(update={"from_cache": True})
+
+        response = self._client.chat.completions.create(**params)
+        choice = response.choices[0]
+        text = _THINK.sub("", choice.message.content or "").strip()
+        u = response.usage
+        completion = Completion(
+            text=extract_json(text) if schema else text,
+            model=model,
+            stop_reason=_STOP_REASONS.get(choice.finish_reason, choice.finish_reason),
+            usage=Usage(
+                input_tokens=getattr(u, "prompt_tokens", 0) or 0,
+                output_tokens=getattr(u, "completion_tokens", 0) or 0,
+            ),
+        )
+        self._cost.record(completion, tag)
+        if completion.stop_reason == "end_turn":
+            self._cache.put(key, completion)
+        return completion
+
+
+# Credentials for the harness alone. Tools that read ANTHROPIC_API_KEY or OPENAI_API_KEY from
+# the shell (Claude Code among them) do not see these, so experiment runs can be billed to
+# their own keys while everything else on the machine keeps its own login.
 HARNESS_KEY = "HARNESS_ANTHROPIC_API_KEY"
+OPENAI_COMPAT_KEY = "HARNESS_OPENAI_API_KEY"
+OPENAI_COMPAT_URL = "HARNESS_OPENAI_BASE_URL"
 
 
-def harness_api_key(env_file: Path = Path(".env")) -> str | None:
-    """``HARNESS_ANTHROPIC_API_KEY`` from the environment, else from a local ``.env`` file."""
-    if key := os.environ.get(HARNESS_KEY):
-        return key
+def env_value(name: str, env_file: Path = Path(".env")) -> str | None:
+    """``name`` from the environment, else from a local ``.env`` file."""
+    if value := os.environ.get(name):
+        return value
     if not env_file.is_file():
         return None
     for line in env_file.read_text(encoding="utf-8").splitlines():
-        name, sep, value = line.strip().removeprefix("export ").partition("=")
-        if sep and name.strip() == HARNESS_KEY:
+        found, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and found.strip() == name:
             return value.strip().strip("'\"") or None
     return None
 
 
+def harness_api_key(env_file: Path = Path(".env")) -> str | None:
+    """``HARNESS_ANTHROPIC_API_KEY`` from the environment, else from a local ``.env`` file."""
+    return env_value(HARNESS_KEY, env_file)
+
+
 def check_credentials() -> None:
-    """Fail before any work starts, instead of deep inside a worker thread."""
+    """Fail with instructions when no Anthropic credentials can be found."""
     if harness_api_key():
         return
     if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
@@ -221,13 +307,53 @@ def check_credentials() -> None:
     )
 
 
-def default_llm(run_dir: Path = Path("runs")) -> AnthropicLLM:
-    check_credentials()
-    client = None
-    if key := harness_api_key():
-        import anthropic
+def is_claude(model: str) -> bool:
+    return model.startswith("claude")
 
-        client = anthropic.Anthropic(api_key=key, max_retries=6)
-    return AnthropicLLM(
-        ResponseCache(run_dir / "llm_cache.sqlite"), CostLog(run_dir / "cost.jsonl"), client
-    )
+
+class RoutingLLM:
+    """Sends Claude models to the Anthropic API and every other model to the OpenAI-compatible
+    endpoint. Each client is built on first use, so a run needs only the credentials of the
+    models it calls."""
+
+    def __init__(self, run_dir: Path = Path("runs")) -> None:
+        self._cache = ResponseCache(run_dir / "llm_cache.sqlite")
+        self._cost = CostLog(run_dir / "cost.jsonl")
+        self._lock = threading.Lock()
+        self._anthropic: AnthropicLLM | None = None
+        self._compat: OpenAICompatLLM | None = None
+
+    def _claude(self) -> AnthropicLLM:
+        with self._lock:
+            if self._anthropic is None:
+                check_credentials()
+                client = None
+                if key := harness_api_key():
+                    import anthropic
+
+                    client = anthropic.Anthropic(api_key=key, max_retries=6)
+                self._anthropic = AnthropicLLM(self._cache, self._cost, client)
+            return self._anthropic
+
+    def _open(self) -> OpenAICompatLLM:
+        with self._lock:
+            if self._compat is None:
+                url, key = env_value(OPENAI_COMPAT_URL), env_value(OPENAI_COMPAT_KEY)
+                if not (url and key):
+                    raise MissingCredentialsError(
+                        f"A non-Claude model needs {OPENAI_COMPAT_URL}=... and "
+                        f"{OPENAI_COMPAT_KEY}=... in .env (gitignored) or the environment."
+                    )
+                import openai
+
+                client = openai.OpenAI(base_url=url, api_key=key, max_retries=6)
+                self._compat = OpenAICompatLLM(self._cache, self._cost, client, base_url=url)
+            return self._compat
+
+    def complete(self, *, model: str, **kwargs: Any) -> Completion:
+        backend = self._claude() if is_claude(model) else self._open()
+        return backend.complete(model=model, **kwargs)
+
+
+def default_llm(run_dir: Path = Path("runs")) -> RoutingLLM:
+    return RoutingLLM(run_dir)
