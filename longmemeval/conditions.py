@@ -92,8 +92,13 @@ class ChatTurn:
     role: str
     content: str
 
+    @property
+    def label(self) -> str:
+        """When the turn was said and by whom: what a quote from its middle has to repeat."""
+        return f"{self.start:%Y-%m-%d %H:%M} | {self.role}"
+
     def render(self) -> str:
-        return f"{self.start:%Y-%m-%d %H:%M} | {self.role}: {self.content}"
+        return f"{self.label}: {self.content}"
 
     @property
     def query_text(self) -> str:
@@ -141,12 +146,16 @@ class MemoryHarness:
 ConditionFactory = Callable[[LLM, str, int], Condition]
 
 
-def _memory(policy: str) -> ConditionFactory:
+def _memory(policy: str, *, archive: bool = False) -> ConditionFactory:
+    name = f"memory-{policy}" + ("-archive" if archive else "")
+
     def make(llm: LLM, model: str, store_budget: int) -> Condition:
         return MemoryHarness(
-            f"memory-{policy}",
+            name,
             # The model under test also writes the notes: the harness gets no stronger model.
-            lambda: CacheMemory(llm, policy=policy, purpose="chat", model=model, batch_size=20),
+            lambda: CacheMemory(
+                llm, policy=policy, purpose="chat", model=model, batch_size=20, archive=archive
+            ),
             store_budget,
         )
 
@@ -160,4 +169,8 @@ CONDITIONS: dict[str, ConditionFactory] = {
     # Our memory harness: notes written during the conversations, evicted to a store budget.
     "memory-lru": _memory("lru"),
     "memory-oldest": _memory("oldest"),
+    # The same, but eviction demotes to an archive that recall can still reach, and recall
+    # also quotes the raw conversation behind the notes it shows.
+    "memory-lru-archive": _memory("lru", archive=True),
+    "memory-oldest-archive": _memory("oldest", archive=True),
 }

@@ -18,7 +18,9 @@ class Observation(Protocol):
     """Anything a memory module can be shown: a screen event, a chat turn.
 
     Memory modules use only these three members, so a new source of experience needs no
-    change to them.
+    change to them. An observation may also have a ``label`` (its time and speaker, the part
+    of ``render`` before the content), which a store that quotes part of a long observation
+    repeats on the quote; without one the quote carries the time alone.
     """
 
     start: datetime

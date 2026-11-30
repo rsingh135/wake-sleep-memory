@@ -170,6 +170,7 @@ class SelfEditMemory:
         self.items: list[MemoryItem] = []
         self._next_id = 1
         self._changed = False  # any operation applied since the last sleep
+        self._batch_id: str | None = None  # the raw batch being read, if a subclass keeps them
         self._edited: set[str] = set()  # ids added or changed since the last sleep
         # Unusable or cut-off LLM replies, by step, so pilots can report them.
         self.failures: Counter[str] = Counter()
@@ -243,6 +244,7 @@ class SelfEditMemory:
                     created=at,
                     last_supported=at,
                     days=[f"{at:%Y-%m-%d}"],
+                    sources=[self._batch_id] if self._batch_id else [],
                 )
                 self.items.append(item)
                 by_id[item.id] = item
@@ -252,6 +254,8 @@ class SelfEditMemory:
                     by_id[item_id].text = body
                     by_id[item_id].importance = None  # judged on the old text: score again
                 by_id[item_id].reinforce(at)
+                if self._batch_id and self._batch_id not in by_id[item_id].sources:
+                    by_id[item_id].sources.append(self._batch_id)
                 self._edited.add(item_id)
             elif kind == "DELETE" and item_id in by_id:
                 self.items.remove(by_id.pop(item_id))
