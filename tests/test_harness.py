@@ -226,3 +226,16 @@ def test_routing_needs_only_the_credentials_it_uses(tmp_path, monkeypatch) -> No
     llm = RoutingLLM(tmp_path / "runs")
     with pytest.raises(MissingCredentialsError, match=OPENAI_COMPAT_URL):
         llm.complete(model="glm-4", system="s", prompt="p")
+
+
+def test_decision_query_defaults_to_recent_activity_and_can_be_explicit() -> None:
+    from datetime import datetime
+
+    from memory.base import DecisionContext
+    from tests.test_selfedit import ev
+
+    e = ev(1, summary="writes notes")
+    ctx = DecisionContext("u", datetime(2025, 1, 1), [e, e])
+    assert e.query_text == f"{e.application} {e.window} {e.summary}"
+    assert ctx.query_text == f"{e.query_text}\n{e.query_text}"
+    assert DecisionContext("u", datetime(2025, 1, 1), [e], query="q?").query_text == "q?"

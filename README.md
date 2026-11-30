@@ -109,6 +109,7 @@ uv run python -m longmemeval.judge runs/lme-full --variant s
 | `none` | the question only |
 | `full` | every session, the oldest dropped until the rest fit `--history-budget` |
 | `evidence` | only the sessions marked as evidence: perfect retrieval, the ceiling |
+| `memory-lru`, `memory-oldest` | notes our memory harness wrote while reading the sessions, recalled for the question |
 
 - `--model` picks the answering model.
 - **Held-out questions.** Runs use the `dev` split by default: 150 questions, every type in
@@ -124,7 +125,19 @@ uv run python -m longmemeval.judge runs/lme-full --variant s
   prompts and judge model are ours, not the paper's, so compare its numbers between our own
   runs only. `answers.jsonl` has the fields the benchmark's own scorer reads, for published
   protocol numbers.
-- A memory condition for this benchmark implements `longmemeval.conditions.Condition`.
+- **Memory harness.** The `memory-*` conditions feed every session to the wake/sleep memory
+  turn by turn, sleep after each conversation, and show the answering model only the notes
+  recalled for the question. `--history-budget` is then the recall budget and
+  `--store-budget` what the store is cut to at sleep. The model under test also writes the
+  notes. Each question builds its own memory, so a run makes about one extra call per
+  session (roughly 50 per question on `s`).
+
+  ```bash
+  uv run python -m longmemeval.run --condition memory-lru --variant s --model $M \
+      --history-budget 2000 --store-budget 8000 --name lme-memory-lru-$M
+  ```
+- Memory modules take any `memory.base.Observation` (a screen event, a chat turn) and recall
+  for an explicit question when the decision context carries one.
 
 ### Open models
 

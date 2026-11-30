@@ -14,6 +14,23 @@ from typing import Protocol
 from pab.loader import Event
 
 
+class Observation(Protocol):
+    """Anything a memory module can be shown: a screen event, a chat turn.
+
+    Memory modules use only these three members, so a new source of experience needs no
+    change to them.
+    """
+
+    start: datetime
+
+    def render(self) -> str:
+        """One line of agent-visible text, with its time."""
+
+    @property
+    def query_text(self) -> str:
+        """The words to match stored memories against when this is the current activity."""
+
+
 @dataclass(frozen=True)
 class DecisionContext:
     """What the agent knows at a decision point (memory modules may use it as a query)."""
@@ -21,16 +38,24 @@ class DecisionContext:
     user_id: str
     time: datetime
     recent: Sequence[Event]
+    # An explicit question to recall for; without one the recent activity is the query.
+    query: str | None = None
 
     @property
     def current(self) -> Event | None:
         return self.recent[-1] if self.recent else None
 
+    @property
+    def query_text(self) -> str:
+        if self.query is not None:
+            return self.query
+        return "\n".join(e.query_text for e in self.recent)
+
 
 class MemoryModule(Protocol):
     name: str
 
-    def observe(self, event: Event) -> None:
+    def observe(self, event: Observation) -> None:
         """Called once per event, in time order."""
 
     def recall(self, ctx: DecisionContext, budget_tokens: int) -> str:

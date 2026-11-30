@@ -57,6 +57,11 @@ class Event(BaseModel):
         return self.screens[0].window if self.screens else ""
 
     @property
+    def query_text(self) -> str:
+        """What memory is matched against when this event is the current activity."""
+        return f"{self.application} {self.window} {self.summary}"
+
+    @property
     def duration_s(self) -> float:
         return max(0.0, (self.end - self.start).total_seconds())
 

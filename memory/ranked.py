@@ -67,7 +67,7 @@ class RankedMemory(SelfEditMemory):
     def recall(self, ctx: DecisionContext, budget_tokens: int) -> str:
         if not self._rank_recall or not self.items:
             return super().recall(ctx, budget_tokens)
-        query = "\n".join(f"{e.application} {e.window} {e.summary}" for e in ctx.recent)
+        query = ctx.query_text
         chosen = rank_for_recall(
             self.items, query, self._relevance, ctx.time, budget_tokens, self.config
         )

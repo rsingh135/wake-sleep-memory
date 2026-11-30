@@ -85,21 +85,21 @@ def test_full_history_drops_the_oldest_sessions_first() -> None:
     assert [s.id for s in newest_that_fit(inst.sessions, budget)] == ["middle", "late"]
     assert [s.id for s in newest_that_fit(inst.sessions, budget - 1)] == ["late"]
     assert newest_that_fit(inst.sessions, 1) == []
-    text = CONDITIONS["full"]().history(inst, budget)
+    text = CONDITIONS["full"](None, "m", 0).history(inst, budget)
     assert "late talk" in text and "my bike is blue" not in text
 
 
 def test_evidence_and_none_conditions() -> None:
     inst = instance()
-    evidence = CONDITIONS["evidence"]().history(inst, 10**6)
+    evidence = CONDITIONS["evidence"](None, "m", 0).history(inst, 10**6)
     assert "my bike is blue" in evidence and "late talk" not in evidence
-    assert CONDITIONS["none"]().history(inst, 10**6) == ""
+    assert CONDITIONS["none"](None, "m", 0).history(inst, 10**6) == ""
 
 
 def test_answer_prompt_carries_history_date_and_question() -> None:
     llm = FakeLLM("It is blue.")
     inst = instance()
-    out = answer(llm, inst, CONDITIONS["full"](), model="m", history_budget=10**6)
+    out = answer(llm, inst, CONDITIONS["full"](None, "m", 0), model="m", history_budget=10**6)
     assert out.hypothesis == "It is blue."
     assert out.history_tokens > 0
     prompt = llm.prompts[0]
@@ -112,7 +112,7 @@ def test_run_round_trips_answers_in_the_benchmark_format(tmp_path: Path) -> None
     answers = run(
         FakeLLM("blue"),
         [instance(qid="a"), instance(qid="b")],
-        CONDITIONS["none"](),
+        CONDITIONS["none"](None, "m", 0),
         model="m",
         history_budget=100,
     )
@@ -153,7 +153,9 @@ def test_grading_rule_depends_on_type_and_abstention() -> None:
 
 def test_judge_and_summary() -> None:
     inst = instance()
-    ans = answer(FakeLLM("blue"), inst, CONDITIONS["none"](), model="m", history_budget=1)
+    ans = answer(
+        FakeLLM("blue"), inst, CONDITIONS["none"](None, "m", 0), model="m", history_budget=1
+    )
     assert judge(FakeLLM("yes"), inst, ans, model="j").correct is True
     assert judge(FakeLLM("unsure"), inst, ans, model="j").correct is None
 
@@ -188,3 +190,56 @@ def test_split_is_a_fixed_partition() -> None:
     assert split(pool, "all") == pool
     with pytest.raises(ValueError):
         split(pool, "train")
+
+
+class _NoteTaker:
+    """An LLM that files the first new line of each batch as one memory."""
+
+    def __init__(self) -> None:
+        self.models: list[str] = []
+        self.systems: list[str] = []
+        self.prompts: list[str] = []
+
+    def complete(self, *, model: str, system: str, prompt: str, **_: object):
+        from harness.llm import Completion, Usage
+
+        self.models.append(model)
+        self.systems.append(system)
+        self.prompts.append(prompt)
+        new = prompt.split("## New activity (oldest first)\n")[1].split("\n\n## Task")[0]
+        first = new.splitlines()[0].removeprefix("- ")
+        ops = {"operations": [{"op": "ADD", "id": "", "text": first}]}
+        return Completion(text=json.dumps(ops), model=model, usage=Usage())
+
+
+def test_memory_harness_reads_sessions_in_order_and_recalls_for_the_question() -> None:
+    from memory.selfedit import PURPOSES
+
+    llm = _NoteTaker()
+    cond = CONDITIONS["memory-lru"](llm, "small-model", 10_000)
+    inst = instance()
+    notes = cond.history(inst, 10_000)
+    assert cond.name == "memory-lru" and cond.heading != CONDITIONS["full"](None, "m", 0).heading
+    # One extraction per conversation (sleep after each), oldest first, by the model under test.
+    assert len(llm.prompts) == 3 and set(llm.models) == {"small-model"}
+    assert set(llm.systems) == {PURPOSES["chat"]}
+    assert "ADD a new memory" in llm.prompts[0]
+    assert "2023-05-01 09:00 | user: my bike is blue" in llm.prompts[0]
+    assert "late talk" in llm.prompts[2]
+    # Recall is ranked by the question: the bike note comes first.
+    assert notes.splitlines()[0].endswith("my bike is blue")
+    # A recall budget too small for any note shows nothing.
+    assert CONDITIONS["memory-lru"](_NoteTaker(), "m", 10_000).history(inst, 1) == ""
+
+
+def test_memory_harness_store_budget_evicts() -> None:
+    llm = _NoteTaker()
+    memory = CONDITIONS["memory-oldest"](llm, "m", 12).remember(instance())
+    assert 0 < len(memory.items) < 3
+
+
+def test_answer_prompt_names_notes_for_memory_conditions() -> None:
+    llm = FakeLLM("blue")
+    cond = CONDITIONS["memory-lru"](_NoteTaker(), "m", 10_000)
+    answer(llm, instance(), cond, model="m", history_budget=10_000)
+    assert "## Your notes from past conversations" in llm.prompts[0]
