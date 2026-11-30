@@ -11,6 +11,7 @@ from longmemeval.loader import (
     fingerprint,
     load,
     parse_instance,
+    split,
     subsample,
 )
 from longmemeval.run import answer, build_prompt, read_answers, run, write_answers
@@ -176,3 +177,14 @@ def test_judge_and_summary() -> None:
     assert rep.answerable is not None and rep.answerable.n == 3
     assert rep.unusable_verdicts == 1
     assert rep.overall.low <= rep.overall.accuracy <= rep.overall.high
+
+
+def test_split_is_a_fixed_partition() -> None:
+    pool = [instance(qid=f"{t}-{k:02d}", qtype=t) for t in QUESTION_TYPES for k in range(50)]
+    dev, test = split(pool, "dev"), split(pool, "test")
+    assert len(dev) == 150 and len(test) == 150
+    assert not {i.question_id for i in dev} & {i.question_id for i in test}
+    assert fingerprint(dev) == fingerprint(split(pool[::-1], "dev"))
+    assert split(pool, "all") == pool
+    with pytest.raises(ValueError):
+        split(pool, "train")

@@ -110,7 +110,12 @@ uv run python -m longmemeval.judge runs/lme-full --variant s
 | `full` | every session, the oldest dropped until the rest fit `--history-budget` |
 | `evidence` | only the sessions marked as evidence: perfect retrieval, the ceiling |
 
-- `--model` picks the answering model, `--n` a subset with every question type in proportion.
+- `--model` picks the answering model.
+- **Held-out questions.** Runs use the `dev` split by default: 150 questions, every type in
+  proportion (question set `160d15d13ba2`). The other 350 (`--split test`, set
+  `4bdebd0c6aa9`) are for final runs only and need `--final`. Develop and tune on `dev`;
+  run `test` once per method, after the method is fixed. `--n` takes fewer questions from
+  the chosen split, for smoke tests.
 - Histories in `s` are 115k to 130k tokens by the harness ruler (`approx_tokens`), so `full`
   at the default budget already drops old sessions; set the budget to what the model under
   test can hold.
@@ -131,15 +136,15 @@ HARNESS_OPENAI_BASE_URL=https://.../v1
 HARNESS_OPENAI_API_KEY=...
 ```
 
-The no-harness baseline for one model, on the fixed 150-question subset (`--n 150`, question
-set `160d15d13ba2`: check the fingerprint the run prints):
+The no-harness baseline for one model, on the `dev` split (question set `160d15d13ba2`:
+check the fingerprint the run prints):
 
 ```bash
 M=<model name on the endpoint>
-uv run python -m longmemeval.run --condition none     --variant s --n 150 --model $M --name lme-none-$M
-uv run python -m longmemeval.run --condition full     --variant s --n 150 --model $M --name lme-full-$M \
+uv run python -m longmemeval.run --condition none     --variant s --model $M --name lme-none-$M
+uv run python -m longmemeval.run --condition full     --variant s --model $M --name lme-full-$M \
     --history-budget <tokens the model can hold, minus about 2,000>
-uv run python -m longmemeval.run --condition evidence --variant s --n 150 --model $M --name lme-evidence-$M
+uv run python -m longmemeval.run --condition evidence --variant s --model $M --name lme-evidence-$M
 uv run python -m longmemeval.judge runs/lme-full-$M --variant s --model <judge model>
 ```
 

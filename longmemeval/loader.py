@@ -144,6 +144,21 @@ def subsample(instances: Sequence[Instance], n: int, seed: int = 0) -> list[Inst
     return sorted(chosen, key=lambda i: i.question_id)
 
 
+DEV_SIZE = 150
+SPLITS = ("dev", "test", "all")
+
+
+def split(instances: Sequence[Instance], name: str) -> list[Instance]:
+    """``dev``: the 150 questions everything is developed and tuned on. ``test``: the other
+    350, held out for final runs. The same questions whichever variant is loaded."""
+    if name not in SPLITS:
+        raise ValueError(f"unknown split {name!r}; one of {', '.join(SPLITS)}")
+    if name == "all":
+        return list(instances)
+    dev = {i.question_id for i in subsample(instances, DEV_SIZE)}
+    return [i for i in instances if (i.question_id in dev) == (name == "dev")]
+
+
 def fingerprint(instances: Sequence[Instance]) -> str:
     """Short hash of the question ids, so runs can be checked to use the same set."""
     blob = "\n".join(sorted(i.question_id for i in instances))

@@ -3,6 +3,8 @@
     uv run python -m longmemeval.run --condition full --variant s --history-budget 100000
     uv run python -m longmemeval.run --condition evidence --variant oracle --n 50
 
+Runs use the 150-question ``dev`` split unless told otherwise; the other 350 are held out.
+
 Answers go to ``runs/<name>/answers.jsonl`` (gitignored: they quote the dataset). Each line
 has the ``question_id`` and ``hypothesis`` fields the benchmark's own scorer reads, so the
 file can also be scored with it. Score a run here with ``longmemeval.judge``.
@@ -20,7 +22,17 @@ from pydantic import BaseModel
 
 from harness.llm import DECISION_MODEL, LLM, Usage, default_llm
 from longmemeval.conditions import CONDITIONS, Condition
-from longmemeval.loader import DATA_DIR, FILES, Instance, fingerprint, load, path_of, subsample
+from longmemeval.loader import (
+    DATA_DIR,
+    FILES,
+    SPLITS,
+    Instance,
+    fingerprint,
+    load,
+    path_of,
+    split,
+    subsample,
+)
 from memory.base import approx_tokens
 
 SYSTEM = (
@@ -115,7 +127,13 @@ def main(
     condition: Annotated[str, typer.Option(help=f"One of: {', '.join(CONDITIONS)}")] = "full",
     variant: Annotated[str, typer.Option(help=f"History size: {', '.join(FILES)}")] = "s",
     name: Annotated[str | None, typer.Option(help="Run name (default: lme-<condition>).")] = None,
-    n: Annotated[int, typer.Option(help="Questions to answer; 0 means all 500.")] = 0,
+    split_name: Annotated[
+        str, typer.Option("--split", help=f"Questions: {', '.join(SPLITS)}. Tune on dev only.")
+    ] = "dev",
+    final: Annotated[
+        bool, typer.Option(help="Required to touch held-out questions (splits test and all).")
+    ] = False,
+    n: Annotated[int, typer.Option(help="Fewer questions from the split; 0 means all of it.")] = 0,
     model: Annotated[str, typer.Option(help="Model that answers.")] = DECISION_MODEL,
     history_budget: Annotated[
         int, typer.Option(help="History tokens shown per question (harness ruler).")
@@ -130,7 +148,14 @@ def main(
         raise typer.BadParameter(
             f"{path} not found: run `uv run python -m longmemeval.loader --variant {variant}`"
         )
-    instances = subsample(load(path), n)
+    if split_name not in SPLITS:
+        raise typer.BadParameter(f"unknown split {split_name!r}")
+    if split_name != "dev" and not final:
+        raise typer.BadParameter(
+            f"split {split_name!r} includes held-out questions: pass --final, and only for a "
+            "run whose method is already fixed"
+        )
+    instances = subsample(split(load(path), split_name), n)
     answers = run(
         default_llm(),
         instances,
@@ -148,6 +173,7 @@ def main(
                 "condition": condition,
                 "variant": variant,
                 "model": model,
+                "split": split_name,
                 "n": len(instances),
                 "questions_fingerprint": fingerprint(instances),
                 "history_budget": history_budget,

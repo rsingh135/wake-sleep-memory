@@ -4,6 +4,20 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-11-30: held-out questions, and the concurrent-sleep run as launched
+
+- **LongMemEval split, fixed before any baseline run.** `dev`: 150 questions, every type in
+  proportion (set `160d15d13ba2`). `test`: the other 350 (set `4bdebd0c6aa9`), run once per
+  method after the method is fixed; `longmemeval.run` refuses them without `--final`.
+- **ProAgentBench has no clean held-out set among the 7 main users**: all of them were used
+  in the 2026-11-28 and 2026-11-29 analyses. The 10 users outside the main set have never
+  been run and are the held-out set from here on.
+- **Concurrent sleep, as planned on 2026-11-28, narrowed to LRU** (the scored policy did not
+  beat it): `evict-lru-concurrent-overwrite`, `-validate`, `-invalidate` at 400 / 150 with
+  `--sleep-interval 60` and a 30-minute sleep, against `evict-lru` with the same interval
+  and an instant sleep. Readings: the coherence counters, and accuracy and AUROC of each
+  protocol against the instant-sleep reference.
+
 ## 2026-11-29: trigger memories and the always-on stream
 
 Both follow-ups planned on 2026-11-28 (entry below), 400 / 150, one run per condition. Cost of
