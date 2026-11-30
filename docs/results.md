@@ -3,6 +3,279 @@
 Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they contain
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
+
+## 2026-11-30: held-out questions, and the concurrent-sleep run as launched
+
+- **LongMemEval split, fixed before any baseline run.** `dev`: 150 questions, every type in
+  proportion (set `160d15d13ba2`). `test`: the other 350 (set `4bdebd0c6aa9`), run once per
+  method after the method is fixed; `longmemeval.run` refuses them without `--final`.
+- **ProAgentBench has no clean held-out set among the 7 main users**: all of them were used
+  in the 2026-11-28 and 2026-11-29 analyses. The 10 users outside the main set have never
+  been run and are the held-out set from here on.
+- **Concurrent sleep, as planned on 2026-11-28, narrowed to LRU** (the scored policy did not
+  beat it): `evict-lru-concurrent-overwrite`, `-validate`, `-invalidate` at 400 / 150 with
+  `--sleep-interval 60` and a 30-minute sleep, against `evict-lru` with the same interval
+  and an instant sleep. Readings: the coherence counters, and accuracy and AUROC of each
+  protocol against the instant-sleep reference.
+
+## 2026-11-29: trigger memories and the always-on stream
+
+Both follow-ups planned on 2026-11-28 (entry below), 400 / 150, one run per condition. Cost of
+the five runs: $12.70 (decisions $10.72, extraction $1.20, sleep rewrite $0.65, importance
+scoring $0.13). No memory failures.
+
+### Trigger memories made things worse
+
+| Condition | Acc | False alarm | AUROC | Fresh acc | Fresh AUROC | Sleeps over budget | Memories cut |
+|---|---|---|---|---|---|---|---|
+| `selfedit` | 0.587 | 0.399 | 0.632 | 0.608 | 0.573 | 42 of 96 | 125 |
+| `selfedit-trigger` | 0.568 | 0.325 | 0.606 | 0.600 | 0.494 | 36 of 96 | 67 |
+| `evict-oldest` | 0.603 | 0.322 | 0.635 | 0.651 | 0.549 | 64 of 96 | 662 |
+| `evict-oldest-trigger` | 0.568 | 0.298 | 0.595 | 0.611 | 0.480 | 55 of 96 | 192 |
+
+Paired, trigger minus habit version (bold = CI excludes zero):
+
+| Store | AUROC, all | AUROC, fresh | Accuracy, all | Said yes, all |
+|---|---|---|---|---|
+| `selfedit` | **-0.025 [-0.048, -0.003]** | **-0.079 [-0.123, -0.034]** | -0.019 [-0.044, +0.005] | **-0.093 [-0.114, -0.070]** |
+| `evict-oldest` | **-0.040 [-0.061, -0.018]** | **-0.069 [-0.112, -0.025]** | **-0.035 [-0.059, -0.012]** | **-0.059 [-0.081, -0.035]** |
+
+`selfedit-trigger` minus `none`: fresh AUROC +0.013 [-0.022, +0.051], accuracy
+**-0.034 [-0.058, -0.012]**. The fresh-decision gain of the habit memories is gone.
+
+- **The test is confounded, as warned in the plan.** Trigger memories are long: the median
+  decision received 1 line of memory (fresh) against 3 for `selfedit`, at the same 150
+  tokens. Decisions sharing their exact memory text with an opposite-label decision rose
+  from 199 to 484 of 733 fresh, and from 568 to 954 of 1,261 in-window.
+- So this run shows that one long trigger sentence is worse than three short habits. It does
+  not show whether trigger content helps at equal coverage. That needs short trigger
+  memories or a larger recall budget.
+- Trigger memories lower the yes-rate on every slice.
+
+### Always-on stream
+
+10,965 decisions over 50 user-days, 1,949 onsets (base rate 0.178), fingerprint
+`b61ad42e5a30`. 10-minute cooldown, alerts may lead the onset by 2 minutes, thresholds fit
+on the other users.
+
+| Condition | Average precision | AUROC | Precision / recall at 5 per day | At 10 per day |
+|---|---|---|---|---|
+| `none` | 0.266 | 0.690 | 0.732 / 0.209 | 0.630 / 0.332 |
+| `evict-lru` | 0.288 | 0.707 | 0.696 / 0.195 | 0.638 / 0.338 |
+| `evict-scored` | 0.272 | 0.679 | 0.650 / 0.190 | 0.593 / 0.308 |
+
+Paired bootstrap over user-days (1,000 resamples, a one-off script, not yet in
+`evaluation`):
+
+| Comparison | Average precision | AUROC |
+|---|---|---|
+| `evict-scored` minus `evict-lru` (primary) | -0.017 [-0.040, +0.016] | **-0.028 [-0.049, -0.009]** |
+| `evict-lru` minus `none` | +0.023 [-0.012, +0.061] | +0.017 [-0.011, +0.040] |
+| `evict-scored` minus `none` | +0.006 [-0.027, +0.036] | -0.012 [-0.043, +0.014] |
+
+- **Primary reading is null, and the scored policy is behind LRU on AUROC.** With dense
+  recalls the recall-frequency signal still does not help.
+- **Neither store beats `none` on the stream.**
+- **The cooldown caps the scale.** At 20 and 40 alerts per day every condition gives the same
+  697 alerts (13.94 per day, precision 0.548, recall 0.378): with a 10-minute cooldown the
+  agent cannot speak more often, so those two budgets measure the cooldown, not the
+  condition. Speaking at every chance already has precision 0.548, so the conditions add
+  about 0.08 to 0.18 precision over that at 5 to 10 alerts per day.
+- Precision and recall at a budget have no intervals yet.
+
+## 2026-11-28: eviction policies at 400 / 150 on the main set
+
+First runs on the final decision set (fingerprint `2082d12d8b8f`, 1,994 decisions, 7 users),
+store 400 / recall 150, Haiku 5.5 decisions, prompt `evidence`. One run per condition. The
+five budgets, the ablations, `importance`, `recency` and `evict-scored-no-recall` from the
+plan below have not been run yet.
+
+| Condition | Acc | False alarm | AUROC | Fresh acc | Fresh AUROC | Sleeps over budget | Memories cut | Peak store |
+|---|---|---|---|---|---|---|---|---|
+| `none` | 0.602 | 0.375 | 0.618 | 0.614 | 0.481 | n/a | n/a | n/a |
+| `evict-oldest` | 0.603 | 0.322 | 0.635 | 0.651 | 0.549 | 64 of 96 | 662 | 1,909 |
+| `evict-lru` | 0.579 | 0.343 | 0.612 | 0.604 | 0.511 | 66 of 96 | 646 | 1,841 |
+| `evict-lfu` | 0.605 | 0.393 | 0.635 | 0.618 | 0.550 | 65 of 96 | 586 | 1,848 |
+| `evict-scored` | 0.596 | 0.397 | 0.623 | 0.581 | 0.517 | 66 of 96 | 590 | 2,231 |
+| `selfedit` (B) | 0.587 | 0.399 | 0.632 | 0.608 | 0.573 | 42 of 96 | 125 | 1,896 |
+
+The budget bound for all 7 users in every eviction run (5 of 7 for `selfedit`, whose sleep
+rewrite compresses first). No run reported a memory failure. Cost of the six runs: $6.26
+(decisions $3.48, extraction $1.53, sleep rewrite $0.80, importance scoring $0.26, intent
+labels $0.18).
+
+Paired differences, 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero.
+
+**Primary comparison (planned): `evict-scored` minus `evict-lru`.**
+
+| Decisions | AUROC | Accuracy | False alarm |
+|---|---|---|---|
+| all (1,994) | +0.011 [-0.008, +0.031] | +0.017 [-0.004, +0.040] | **+0.054 [+0.022, +0.084]** |
+| fresh (733) | +0.006 [-0.034, +0.047] | -0.023 [-0.059, +0.015] | **+0.070 [+0.024, +0.113]** |
+| in-window (1,261) | **+0.027 [+0.004, +0.048]** | **+0.040 [+0.014, +0.067]** | +0.038 [-0.006, +0.082] |
+
+Null on both planned readings (all and fresh).
+
+**`evict-scored` minus the other stores (planned secondary):**
+
+| Against | AUROC, all | AUROC, fresh | Accuracy, fresh |
+|---|---|---|---|
+| `evict-oldest` | -0.011 [-0.033, +0.010] | -0.032 [-0.073, +0.013] | **-0.070 [-0.108, -0.034]** |
+| `evict-lfu` | -0.012 [-0.031, +0.006] | -0.033 [-0.075, +0.007] | -0.037 [-0.074, +0.000] |
+| `selfedit` | -0.008 [-0.028, +0.012] | **-0.056 [-0.096, -0.018]** | -0.027 [-0.063, +0.008] |
+| `none` | +0.006 [-0.014, +0.023] | +0.036 [-0.002, +0.075] | -0.033 [-0.068, +0.001] |
+
+**Each store minus `none` (exploratory: five tests, not corrected, fresh readings not in the
+plan):**
+
+| Condition | AUROC, all | AUROC, fresh | Accuracy, all | Accuracy, fresh |
+|---|---|---|---|---|
+| `selfedit` | +0.014 [-0.005, +0.033] | **+0.092 [+0.052, +0.131]** | -0.016 [-0.037, +0.006] | -0.005 [-0.040, +0.026] |
+| `evict-lfu` | +0.018 [-0.001, +0.038] | **+0.069 [+0.029, +0.108]** | +0.003 [-0.018, +0.023] | +0.004 [-0.034, +0.040] |
+| `evict-oldest` | +0.017 [-0.002, +0.035] | **+0.068 [+0.029, +0.109]** | +0.001 [-0.021, +0.023] | **+0.037 [+0.005, +0.070]** |
+| `evict-scored` | +0.006 [-0.014, +0.023] | +0.036 [-0.002, +0.075] | -0.007 [-0.028, +0.017] | -0.033 [-0.068, +0.001] |
+| `evict-lru` | -0.006 [-0.024, +0.013] | +0.030 [-0.012, +0.072] | **-0.024 [-0.047, -0.002]** | -0.010 [-0.045, +0.025] |
+
+On in-window decisions no store differs from `none` on AUROC.
+
+### What the recalled memory looks like
+
+`selfedit` and `evict-scored` were replayed from the response cache (no API calls) recording
+the memory text each decision received.
+
+- No decision received empty memory. Median 3 lines (`selfedit`) and 5 to 6 (`evict-scored`).
+- **The same memory text reaches decisions with opposite correct answers.** `selfedit`: 199
+  of 733 fresh and 568 of 1,261 in-window decisions share their exact memory text with a
+  decision of the other label by the same user. `evict-scored`: 98 of 733 and 319 of 1,261.
+- Memories are habits tied to an activity (which application, what kind of document, whether
+  the user usually asks an assistant there). They hold for the whole activity, so they cannot
+  say which moment inside it is the request.
+- On fresh decisions `selfedit` changed 168 answers relative to `none`: 82 became right and
+  86 became wrong.
+- By a keyword match (unvalidated), about 80% of recalled memory mentions assistant use, for
+  positives and negatives alike.
+
+Takeaways:
+
+- **The eviction policy does not matter here.** The scored policy (importance x recency with
+  recall frequency) is not better than LRU, and drop-oldest is as good as any policy.
+- **Memory improves ranking only where the window is empty.** On fresh decisions `none` is at
+  chance (0.481) and three of five stores are 0.07 to 0.09 above it; elsewhere nothing moves.
+  The gain in ranking does not become a gain in accuracy except for `evict-oldest`.
+- **The limit is what is written, not what is forgotten.** Activity-level habits act as a
+  prior on the activity and raise the yes-rate on both labels. A policy can only choose among
+  such notes.
+- Limits: one run per condition, one budget, recall weight and scale untuned, 10 decisions
+  read by hand. Recall counts are thin on this set because warm-up days have no decisions.
+
+### Follow-up plan, fixed before running
+
+- **Trigger memories.** `selfedit-trigger` and `evict-oldest-trigger` are the same stores
+  with a different extraction purpose: record what happened just before a request and what
+  the same work looks like without one, instead of activity-level habits. Run at 400 / 150
+  on the main set. Comparisons: each against its habit version and against `none`, AUROC and
+  accuracy, all and fresh decisions; and the count of decisions sharing their memory text
+  with an opposite-label decision (199 of 733 fresh for `selfedit`). The purpose text was
+  written once and checked on one user's first three days for shape only, not tuned on
+  scores. Trigger memories are longer, so fewer fit in 150 tokens: a known confound.
+- **Always-on stream** (as planned on 2026-11-28 below): `none`, `evict-lru` and
+  `evict-scored` at 400 / 150, scored by `evaluation.always_on`. Primary reading: average
+  precision, `evict-scored` against `evict-lru`.
+
+## 2026-11-27: did forgetting ever run? and the plan for the final runs (#12)
+
+### Store size against budget, from the pilot's cached calls
+
+The 2026-11-20 B and C pilots were replayed from the response cache alone (no API calls),
+recording the store at every sleep: 94 sleeps over the 7 users, covering 95 to 100% of each
+user's events. Token counts use the pilot's accounting.
+
+| User | Sleeps | Store after first third of sleeps (median) | After last third | Peak |
+|---|---|---|---|---|
+| p001 | 25 | 652 | 2,104 | 2,763 |
+| p002 | 13 | 438 | 950 | 1,041 |
+| p004 | 7 | 101 | 251 | 254 |
+| p005 | 8 | 116 | 1,048 | 1,120 |
+| p006 | 11 | 166 | 633 | 716 |
+| p013 | 14 | 134 | 432 | 468 |
+| p017 | 16 | 184 | 1,246 | 1,397 |
+
+| Store budget | Condition | Sleeps where the rewrite came back over budget | Memories cut to fit | Users affected |
+|---|---|---|---|---|
+| 8,000 | B and C | 0 of 94 | 0 | 0 of 7 |
+| 400 | B | 46 of 91 | 117 | 5 of 7 |
+| 400 | C | 42 of 91 | 67 | 5 of 7 |
+
+- **At the default budget forgetting never ran.** No store came near 8,000 tokens (largest
+  2,975 before a sleep), nothing was ever cut, and B's and C's stores are the same size at every sleep. Those runs
+  compare recall ordering only, on a store small enough to recall almost whole.
+- **The store grows steadily and does not level off**: about 30 to 140 tokens per sleep,
+  depending on the user. At that rate an 8,000-token store fills after roughly 60 to 240
+  sleeps, months of use; the benchmark gives each user 7 to 25. So the data is too short for
+  a realistic budget to bind, and a small budget stands in for a long history: what matters is
+  the budget relative to what the user's history would fill, not its absolute size.
+- **At 400 tokens the budget binds for 5 of 7 users**, at about half their sleeps, and the
+  policy decides one to three memories per sleep out of a store of 4 to 9. p004 and p013
+  never reach 400, so they cannot show a forgetting effect at that budget.
+- **The sleep rewrite does most of the forgetting, in B and C alike.** It is told the budget
+  and compresses to near it; the forgetting policy only handles what is left over. C's rewrites
+  overshoot less often, so its policy cut fewer memories than B's tail-drop (67 vs 117).
+- The pilot ran B's prompts as they were before the "keep the activity's language" change
+  (the cache only matches that version), so the merged B and C differ slightly from the piloted
+  ones. Another reason the final runs, not the pilot, are the result.
+
+`harness.run` now prints and records these counts for every B or C run (`memory_stats` in
+`config.json`: sleeps, sleeps over budget, memories cut, peak store), so a null result at a
+budget that never bound can be told apart from a real one.
+
+### Run plan, fixed before any final run
+
+Written before running anything on the final set, so the budget and the comparisons are not
+chosen after seeing results.
+
+- **Decisions:** the main set, fingerprint `2082d12d8b8f` (7 users, 1,994 decisions).
+- **Budgets (store / recall):** 200 / 75, 400 / 150, 800 / 300, 1,600 / 600, and 8,000 / 2,000
+  as the never-binding reference. Recall is 3/8 of the store throughout, the pilot's ratio.
+  From the table above, the budget binds for all 7 users at 200, 5 at 400, 4 at 800, 1 at
+  1,600.
+- **Primary comparison (one):** C (`importance`) vs B (`selfedit`) at 400 / 150, AUROC, on all
+  decisions and on fresh ones, paired bootstrap. This is the pilot's claim, tested once on
+  new decisions. Reported also on the decisions that were not in the pilot's 196, and with the
+  per-user deltas (7 users: a gain carried by one or two is not a result).
+- **Secondary, labelled exploratory:** C and B vs `none` at each budget; false-alarm rate and
+  leave-one-user-out accuracy; the curve of C minus B across the five budgets (the prediction
+  is a gap that opens as the budget tightens and closes at 8,000).
+- **Ablations, at 400 / 150 only:** `importance-llm-only`, `importance-no-llm`,
+  `importance-recall-only`, `importance-forget-only`. Each against C.
+- **Eviction policies on one store (added 2026-11-28, before any run):** `evict-oldest`,
+  `evict-lru`, `evict-lfu`, `evict-scored` and `evict-scored-no-recall` at each binding
+  budget. These share B's wake extraction and have no sleep rewrite, so the policy is the only
+  thing that forgets; `selfedit` is the "LLM summarises to fit" baseline beside them. Primary
+  comparison for this family: `evict-scored` vs `evict-lru` at 400 / 150, AUROC, all and fresh
+  decisions. The recall-outcome signal (`importance-usage`) was dropped for a plain recall
+  count before it was ever run.
+- **Concurrent sleep (added 2026-11-28, before any run):** `evict-lru-concurrent-overwrite`,
+  `-validate` and `-invalidate`, and the same three for `scored`, at 400 / 150 with `--sleep-interval 60`
+  (sleep takes 30 minutes; both fixed, untuned). Reported: stale reads, notes evicted while
+  in use, lost writes and recalls, aborted evictions, commits left over budget, replans, and
+  the decision metrics of `validate` and `invalidate` against `overwrite`. With sleeps only at day boundaries the
+  protocols cannot differ, so the interval is part of the condition.
+- **Always-on stream (added 2026-11-28, before any run):** every decision point of the scored
+  days, 10,965 decisions with 1,949 onsets (17.8%) over 50 user-days, fingerprint
+  `b61ad42e5a30`. Scored by `evaluation.always_on`: average precision, and precision and
+  recall at 2, 5, 10, 20 and 40 alerts per active day (10-minute cooldown, an alert may lead
+  the onset by 2 minutes, each user's threshold fit on the other users). Recalls happen at
+  every one of these decisions, so recall counts are dense here and thin on the balanced set.
+  Warm-up days still have no decisions and so no recalls.
+- **Baselines:** `recency` at each budget's recall size; RAG, knowledge-graph priors and
+  Generative Agents at 400 / 150 and the reference once their PRs land.
+- **Not changed after the fact:** weights in `ImportanceConfig`, the recency half-life, and
+  the scored policy's recall weight (1.0) and recall scale (5) are fixed at their current
+  values. They were never tuned on data.
+- **Cost estimate:** B about $1.60 and C about $2.10 per budget (memory calls are not shared
+  across store budgets), so about $19 for the sweep and about $8 for the four ablations. The eviction-policy runs
+  are not costed yet.
+
 ## 2026-11-20: baselines on `evidence`, and first B (#6) and C (#7) pilots
 
 Same subset as 2026-11-16 (n=196: 96 fresh, 100 in-window), Haiku 5.5, prompt `evidence`

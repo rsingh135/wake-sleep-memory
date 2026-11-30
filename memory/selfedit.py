@@ -11,7 +11,8 @@
   the same item). If the rewrite is still too long, or unusable, later items are dropped until
   the store fits. Sleep is skipped when nothing changed and the store already fits.
 * **Recall**: memories ranked by relevance to the current app, window and summaries (the same
-  scorer C uses), as short ``- habit`` lines within the budget.
+  scorer C uses), as short ``- habit`` lines within the budget. Every item shown has the recall
+  counted on it (``recalls``, ``last_recalled``); B itself never reads those counts.
 * Unusable or cut-off LLM replies are counted in ``failures``.
 * Memories are the shared :class:`memory.items.MemoryItem`, stamped with event times, so C can
   add importance scoring and forgetting on top of this store.
@@ -29,7 +30,7 @@ from datetime import datetime
 from typing import Any
 
 from harness.llm import DECISION_MODEL, LLM, SLEEP_MODEL, Completion
-from memory.base import DecisionContext, truncate_lines
+from memory.base import DecisionContext
 from memory.items import MemoryItem, store_tokens
 from memory.relevance import LexicalRelevance, Relevance
 from pab.loader import Event
@@ -50,6 +51,29 @@ _PURPOSE = (
     "names and key task words exactly as they appear: memories are matched to new activity "
     "by shared words, so never translate them. Answer with the requested JSON only."
 )
+
+# Same store, different thing written down. The 2026-11-28 runs showed activity-level habits
+# reach decisions of both labels unchanged: they say which activity is assistant-prone, not
+# which moment in it. This purpose asks for what happens just before a request instead.
+TRIGGER_PURPOSE = (
+    "You keep a short memory of one person's computer habits, for an assistant that must "
+    "decide, minute by minute, whether this person is about to turn to an AI chatbot and for "
+    "what. Most of the time they keep working without asking, even in work where they "
+    "sometimes ask. So each memory records a trigger: what they were looking at or had just "
+    "done in the few minutes right before they asked, and what they asked for (e.g. "
+    "'在WPS写报告时，刚粘贴一段英文原文后，常请AI翻译'). Where it is visible, also record what "
+    "the same work looks like when they carry on without asking (e.g. 'scrolls and "
+    "highlights a PDF for long stretches without asking'). Do not write memories that only "
+    "say an application or kind of work often involves AI: say what sets the moments they "
+    "ask apart from the rest of that work. Never record timing statistics (times of day, "
+    "how often, how long ago) or one-off details such as a single file, page or question. "
+    "Each memory is one short sentence written in the same language as the activity it "
+    "comes from (Chinese activity gives a Chinese memory), keeping app names and key task "
+    "words exactly as they appear: memories are matched to new activity by shared words, so "
+    "never translate them. Answer with the requested JSON only."
+)
+
+PURPOSES = {"habit": _PURPOSE, "trigger": TRIGGER_PURPOSE}
 
 EXTRACT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -111,8 +135,13 @@ class SelfEditMemory:
         batch_size: int = 50,
         context_events: int = 5,
         relevance: Relevance | None = None,
+        purpose: str = "habit",
+        name: str | None = None,
     ) -> None:
         self._llm = llm
+        if name:
+            self.name = name
+        self._purpose = PURPOSES[purpose]
         self._relevance = relevance or LexicalRelevance()
         self._batch_size = batch_size
         self._context_events = context_events
@@ -124,6 +153,9 @@ class SelfEditMemory:
         self._edited: set[str] = set()  # ids added or changed since the last sleep
         # Unusable or cut-off LLM replies, by step, so pilots can report them.
         self.failures: Counter[str] = Counter()
+        # How often the budget actually bound: sleeps, rewrites that came back over budget, and
+        # items then cut to fit. If these stay at zero, forgetting was never exercised.
+        self.stats: Counter[str] = Counter()
 
     @property
     def store_tokens(self) -> int:
@@ -154,7 +186,7 @@ class SelfEditMemory:
         )
         completion = self._llm.complete(
             model=EXTRACT_MODEL,
-            system=_PURPOSE,
+            system=self._purpose,
             prompt=prompt,
             schema=EXTRACT_SCHEMA,
             max_tokens=2048,
@@ -195,7 +227,9 @@ class SelfEditMemory:
                 by_id[item.id] = item
                 self._edited.add(item.id)
             elif kind == "UPDATE" and body and item_id in by_id:
-                by_id[item_id].text = body
+                if body != by_id[item_id].text:
+                    by_id[item_id].text = body
+                    by_id[item_id].importance = None  # judged on the old text: score again
                 by_id[item_id].reinforce(at)
                 self._edited.add(item_id)
             elif kind == "DELETE" and item_id in by_id:
@@ -212,11 +246,13 @@ class SelfEditMemory:
 
     def consolidate(self, now: datetime, budget_tokens: int) -> None:
         self._extract()
+        self.stats["sleeps"] += 1
+        self.stats["peak_store_tokens"] = max(self.stats["peak_store_tokens"], self.store_tokens)
         if not self.items or (not self._changed and self.store_tokens <= budget_tokens):
             return  # nothing to rewrite: skip the call instead of re-billing the same store
         completion = self._llm.complete(
             model=SLEEP_MODEL,
-            system=_PURPOSE,
+            system=self._purpose,
             prompt=(
                 "## Current memory\n"
                 + "\n".join(
@@ -254,7 +290,10 @@ class SelfEditMemory:
             self.failures["sleep"] += 1
         self._changed = False
         self._edited.clear()
+        before = len(self.items)
+        self.stats["sleeps_over_budget"] += self.store_tokens > budget_tokens
         self._fit(budget_tokens)
+        self.stats["items_cut"] += before - len(self.items)
 
     def _carry(self, text: str, sources: list[MemoryItem], now: datetime) -> MemoryItem:
         """The rewritten memory, with the evidence of the items it came from."""
@@ -276,6 +315,7 @@ class SelfEditMemory:
             support=sum(s.support for s in sources),
             days=sorted({d for s in sources for d in s.days}),
             recalls=sum(s.recalls for s in sources),
+            last_recalled=max((s.last_recalled for s in sources if s.last_recalled), default=None),
         )
 
     @staticmethod
@@ -313,4 +353,17 @@ class SelfEditMemory:
         query = "\n".join(f"{e.application} {e.window} {e.summary}" for e in ctx.recent)
         scores = self._relevance.scores(query, [item.text for item in self.items])
         order = sorted(range(len(self.items)), key=lambda i: -scores[i])
-        return truncate_lines([self.items[i].line for i in order], budget_tokens)
+        shown: list[MemoryItem] = []
+        used = 0
+        for item in (self.items[i] for i in order):
+            if used + item.tokens > budget_tokens:
+                break
+            shown.append(item)
+            used += item.tokens
+        return self._show(shown, ctx.time)
+
+    def _show(self, items: Sequence[MemoryItem], at: datetime) -> str:
+        """Render the recalled items and count the recall on each: a recall is a cache hit."""
+        for item in items:
+            item.recalled(at)
+        return "\n".join(item.line for item in items)

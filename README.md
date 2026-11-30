@@ -18,6 +18,7 @@ Only the memory module differs between conditions:
 | A | Claude-native file memory (memory tool, `MEMORY.md` index) |
 | B | self-editing memory (add / update / delete + sleep rewrite) |
 | C | B + importance ranking (LLM, behavioral, urgency) for retrieval and forgetting |
+| evict-* | B's wake on a fixed-capacity store, no sleep rewrite: only the eviction policy forgets (oldest, LRU, LFU, scored = importance x recall frequency x recency) |
 | R-* | recency, RAG, KG priors, Generative-Agents scoring, keep-everything |
 
 ## Data
@@ -49,6 +50,30 @@ uv run python -m pab.label_intents   # needs Anthropic credentials
 uv run python -m harness.run --condition none --n 200 --name a0-pilot
 ```
 
+Always-on scoring: a decision at every moment of the scored days (the real mix, about 18%
+help-seeking onsets on the main set) instead of the balanced sample, then how well the agent
+does when it may only interrupt so many times a day:
+
+```bash
+uv run python -m pab.always_on                       # -> data/samples/always_on.jsonl
+uv run python -m harness.run --condition evict-scored --name scored-always-on \
+    --samples data/samples/always_on.jsonl --store-budget 400 --recall-budget 150
+uv run python -m evaluation.always_on runs/scored-always-on
+```
+
+Sleep as a background job that shares the store with wake (the store keeps a version per note;
+`overwrite`, `validate` and `invalidate` are the ways its result is committed, see `memory/cache.py`):
+
+```bash
+uv run python -m harness.run --condition evict-lru-concurrent-validate \
+    --sleep-interval 60 --store-budget 400 --recall-budget 150
+```
+
+Credentials: put `HARNESS_ANTHROPIC_API_KEY=...` in a `.env` file in the repo root
+(gitignored), or export that variable. It is read by the harness only, so tools that pick up
+`ANTHROPIC_API_KEY` from your shell are unaffected. `ANTHROPIC_API_KEY` and `ant auth login`
+still work when the harness variable is absent.
+
 The decision prompt defaults to `evidence` (chosen in `docs/results.md`, 2026-11-16);
 `--prompt-variant v1` reproduces the earlier pilots. Responses are cached in `runs/llm_cache.sqlite` (reruns are free) and every billed call is
 logged to `runs/cost.jsonl`. Timing metrics follow the benchmark (accuracy, precision,
@@ -64,6 +89,69 @@ The report also splits results by active days of history before each decision (<
 14+), for users with ≥7 active days (the main analysis) and for all users in the samples file;
 this reads the event logs in `data/raw` (`--data-dir`) for prior sleeps and users' total days.
 Pilot numbers so far are in [`docs/results.md`](docs/results.md).
+
+## LongMemEval
+
+A second benchmark: 500 questions about long multi-session chat histories
+([Wu et al., 2024](https://github.com/xiaowu0162/LongMemEval)). The dataset is downloaded
+from Hugging Face into `data/longmemeval/` and is never committed; its licence is not stated
+in the benchmark's README, so treat it like the rest of `data/`.
+
+```bash
+uv run python -m longmemeval.loader --variant oracle   # 15 MB: evidence sessions only
+uv run python -m longmemeval.loader --variant s        # 277 MB: about 48 sessions per question
+uv run python -m longmemeval.run --condition full --variant s --history-budget 100000
+uv run python -m longmemeval.judge runs/lme-full --variant s
+```
+
+| Condition | What the answering model sees |
+|---|---|
+| `none` | the question only |
+| `full` | every session, the oldest dropped until the rest fit `--history-budget` |
+| `evidence` | only the sessions marked as evidence: perfect retrieval, the ceiling |
+
+- `--model` picks the answering model.
+- **Held-out questions.** Runs use the `dev` split by default: 150 questions, every type in
+  proportion (question set `160d15d13ba2`). The other 350 (`--split test`, set
+  `4bdebd0c6aa9`) are for final runs only and need `--final`. Develop and tune on `dev`;
+  run `test` once per method, after the method is fixed. `--n` takes fewer questions from
+  the chosen split, for smoke tests.
+- Histories in `s` are 115k to 130k tokens by the harness ruler (`approx_tokens`), so `full`
+  at the default budget already drops old sessions; set the budget to what the model under
+  test can hold.
+- `longmemeval.judge` grades each answer with one LLM call and prints accuracy overall, per
+  question type, and on answerable and abstention questions, with bootstrap intervals. Its
+  prompts and judge model are ours, not the paper's, so compare its numbers between our own
+  runs only. `answers.jsonl` has the fields the benchmark's own scorer reads, for published
+  protocol numbers.
+- A memory condition for this benchmark implements `longmemeval.conditions.Condition`.
+
+### Open models
+
+Any model whose name does not start with `claude` is sent to an OpenAI-compatible endpoint.
+Put the endpoint and key in `.env` (gitignored), never in the shell history or a commit:
+
+```
+HARNESS_OPENAI_BASE_URL=https://.../v1
+HARNESS_OPENAI_API_KEY=...
+```
+
+The no-harness baseline for one model, on the `dev` split (question set `160d15d13ba2`:
+check the fingerprint the run prints):
+
+```bash
+M=<model name on the endpoint>
+uv run python -m longmemeval.run --condition none     --variant s --model $M --name lme-none-$M
+uv run python -m longmemeval.run --condition full     --variant s --model $M --name lme-full-$M \
+    --history-budget <tokens the model can hold, minus about 2,000>
+uv run python -m longmemeval.run --condition evidence --variant s --model $M --name lme-evidence-$M
+uv run python -m longmemeval.judge runs/lme-full-$M --variant s --model <judge model>
+```
+
+Use the same judge model for every run that will be compared. `--history-budget` is in
+harness-ruler tokens, which can undercount a model's own tokenizer: if the server rejects a
+prompt as too long, lower it and note the value used. Responses are cached in
+`runs/llm_cache.sqlite`, so a rerun after a failure only pays for what is missing.
 
 ## Your own screen, as a qualitative check
 

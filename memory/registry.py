@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import timedelta
 
 from harness.llm import LLM
 from memory.base import MemoryModule, NoMemory
 from memory.baselines.recency import RecencyMemory
+from memory.cache import COMMITS, CacheMemory
 from memory.importance import ImportanceConfig
 from memory.ranked import RankedMemory
 from memory.selfedit import SelfEditMemory
@@ -15,6 +17,17 @@ from memory.selfedit import SelfEditMemory
 FULL_RECALL_BUDGET = 150_000
 
 MemoryFactory = Callable[[str, LLM], MemoryModule]
+
+# How long a background sleep takes before its result lands, for the concurrent conditions.
+SLEEP_DURATION = timedelta(minutes=30)
+
+
+def _concurrent(policy: str, commit: str) -> MemoryFactory:
+    name = f"evict-{policy}-concurrent-{commit}"
+    return lambda user_id, llm: CacheMemory(
+        llm, policy=policy, name=name, sleep_duration=SLEEP_DURATION, commit=commit
+    )
+
 
 CONDITIONS: dict[str, MemoryFactory] = {
     "none": lambda user_id, llm: NoMemory(),
@@ -35,4 +48,29 @@ CONDITIONS: dict[str, MemoryFactory] = {
     "importance-forget-only": lambda user_id, llm: RankedMemory(
         llm, name="importance-forget-only", rank_recall=False
     ),
+    # One store, eviction policy the only thing that forgets (no sleep rewrite).
+    "evict-oldest": lambda user_id, llm: CacheMemory(llm, policy="oldest"),
+    "evict-lru": lambda user_id, llm: CacheMemory(llm, policy="lru"),
+    "evict-lfu": lambda user_id, llm: CacheMemory(llm, policy="lfu"),
+    "evict-scored": lambda user_id, llm: CacheMemory(llm, policy="scored"),
+    # Ablation: the scored policy without recall frequency (importance x recency only).
+    "evict-scored-no-recall": lambda user_id, llm: CacheMemory(
+        llm, policy="scored", name="evict-scored-no-recall", config=ImportanceConfig()
+    ),
+    # The same stores writing triggers (what precedes a request) instead of activity habits.
+    "selfedit-trigger": lambda user_id, llm: SelfEditMemory(
+        llm, purpose="trigger", name="selfedit-trigger"
+    ),
+    **{
+        f"evict-{policy}-trigger": lambda user_id, llm, policy=policy: CacheMemory(
+            llm, policy=policy, name=f"evict-{policy}-trigger", purpose="trigger"
+        )
+        for policy in ("oldest", "lru", "scored")
+    },
+    # Sleep as a background job sharing the store with wake; use with --sleep-interval.
+    **{
+        f"evict-{policy}-concurrent-{commit}": _concurrent(policy, commit)
+        for policy in ("lru", "scored")
+        for commit in COMMITS
+    },
 }

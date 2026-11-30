@@ -1,0 +1,190 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from longmemeval.conditions import CONDITIONS, newest_that_fit
+from longmemeval.judge import Judged, judge, judge_prompt, parse_verdict, rule_for, summarize
+from longmemeval.loader import (
+    QUESTION_TYPES,
+    Instance,
+    fingerprint,
+    load,
+    parse_instance,
+    split,
+    subsample,
+)
+from longmemeval.run import answer, build_prompt, read_answers, run, write_answers
+from memory.base import approx_tokens
+from tests.fakes import FakeLLM
+
+
+def raw(qid: str = "q1", qtype: str = "multi-session", answer: object = "blue") -> dict:
+    return {
+        "question_id": qid,
+        "question_type": qtype,
+        "question": "What colour is my bike?",
+        "answer": answer,
+        "question_date": "2023/05/30 (Tue) 23:40",
+        # Deliberately out of order, as in the oracle file.
+        "haystack_session_ids": ["late", "early", "middle"],
+        "haystack_dates": [
+            "2023/05/29 (Mon) 10:00",
+            "2023/05/01 (Mon) 09:00",
+            "2023/05/20 (Sat) 12:30",
+        ],
+        "haystack_sessions": [
+            [{"role": "user", "content": "late talk", "has_answer": False}],
+            [
+                {"role": "user", "content": "my bike is blue", "has_answer": True},
+                {"role": "assistant", "content": "noted"},
+            ],
+            [{"role": "user", "content": "middle talk", "has_answer": False}],
+        ],
+        "answer_session_ids": ["early"],
+    }
+
+
+def instance(**kw: object) -> Instance:
+    return parse_instance(raw(**kw))  # type: ignore[arg-type]
+
+
+def test_parse_sorts_sessions_and_reads_dates() -> None:
+    inst = instance()
+    assert [s.id for s in inst.sessions] == ["early", "middle", "late"]
+    assert inst.question_date.isoformat() == "2023-05-30T23:40:00"
+    assert inst.sessions[0].turns[0].has_answer
+    assert not inst.sessions[0].turns[1].has_answer  # the field may be missing
+    assert not inst.abstention
+
+
+def test_numeric_answers_become_text_and_abstention_is_the_id_suffix() -> None:
+    assert instance(answer=3).answer == "3"
+    assert instance(qid="q1_abs").abstention
+
+
+def test_load_reads_a_file(tmp_path: Path) -> None:
+    path = tmp_path / "f.json"
+    path.write_text(json.dumps([raw("a"), raw("b")]))
+    assert [i.question_id for i in load(path)] == ["a", "b"]
+
+
+def test_subsample_keeps_every_type_and_is_deterministic() -> None:
+    pool = [instance(qid=f"{t}-{k}", qtype=t) for t in QUESTION_TYPES for k in range(10)]
+    chosen = subsample(pool, 12)
+    assert {i.question_type for i in chosen} == set(QUESTION_TYPES)
+    assert len(chosen) == 12
+    assert fingerprint(chosen) == fingerprint(subsample(pool[::-1], 12))
+    assert subsample(pool, 0) == pool
+
+
+def test_full_history_drops_the_oldest_sessions_first() -> None:
+    inst = instance()
+    assert [s.id for s in newest_that_fit(inst.sessions, 10**6)] == ["early", "middle", "late"]
+    budget = sum(approx_tokens(s.render()) + 2 for s in inst.sessions[1:])
+    assert [s.id for s in newest_that_fit(inst.sessions, budget)] == ["middle", "late"]
+    assert [s.id for s in newest_that_fit(inst.sessions, budget - 1)] == ["late"]
+    assert newest_that_fit(inst.sessions, 1) == []
+    text = CONDITIONS["full"]().history(inst, budget)
+    assert "late talk" in text and "my bike is blue" not in text
+
+
+def test_evidence_and_none_conditions() -> None:
+    inst = instance()
+    evidence = CONDITIONS["evidence"]().history(inst, 10**6)
+    assert "my bike is blue" in evidence and "late talk" not in evidence
+    assert CONDITIONS["none"]().history(inst, 10**6) == ""
+
+
+def test_answer_prompt_carries_history_date_and_question() -> None:
+    llm = FakeLLM("It is blue.")
+    inst = instance()
+    out = answer(llm, inst, CONDITIONS["full"](), model="m", history_budget=10**6)
+    assert out.hypothesis == "It is blue."
+    assert out.history_tokens > 0
+    prompt = llm.prompts[0]
+    assert prompt.index("my bike is blue") < prompt.index("late talk")
+    assert "2023-05-30" in prompt and inst.question in prompt
+    assert "(none)" in build_prompt(inst, "")
+
+
+def test_run_round_trips_answers_in_the_benchmark_format(tmp_path: Path) -> None:
+    answers = run(
+        FakeLLM("blue"),
+        [instance(qid="a"), instance(qid="b")],
+        CONDITIONS["none"](),
+        model="m",
+        history_budget=100,
+    )
+    path = tmp_path / "answers.jsonl"
+    write_answers(answers, path)
+    assert read_answers(path) == answers
+    first = json.loads(path.read_text().splitlines()[0])
+    assert first["question_id"] == "a" and first["hypothesis"] == "blue"
+
+
+@pytest.mark.parametrize(
+    ("reply", "verdict"),
+    [
+        ("yes", True),
+        ("Yes.", True),
+        ("**no**", False),
+        ("The sum is 87, as in the reference.\n\nyes", True),
+        ("It mentions yes in passing.\nno", False),
+        ("No, but yes in part", None),
+        ("The response begins with", None),
+        ("", None),
+    ],
+)
+def test_parse_verdict_is_strict(reply: str, verdict: bool | None) -> None:
+    assert parse_verdict(reply) is verdict
+
+
+def test_grading_rule_depends_on_type_and_abstention() -> None:
+    rules = {rule_for(instance(qtype=t)) for t in QUESTION_TYPES}
+    assert len(rules) == 4  # three types share the plain rule
+    assert "off-by-one" in rule_for(instance(qtype="temporal-reasoning"))
+    held = instance(qid="q_abs", qtype="temporal-reasoning")
+    assert "cannot be answered" in rule_for(held)
+    assert "blue" in judge_prompt(instance(), "it is blue")
+    with pytest.raises(ValueError):
+        rule_for(instance(qtype="new-type"))
+
+
+def test_judge_and_summary() -> None:
+    inst = instance()
+    ans = answer(FakeLLM("blue"), inst, CONDITIONS["none"](), model="m", history_budget=1)
+    assert judge(FakeLLM("yes"), inst, ans, model="j").correct is True
+    assert judge(FakeLLM("unsure"), inst, ans, model="j").correct is None
+
+    def j(qid: str, qtype: str, correct: bool | None) -> Judged:
+        return Judged(
+            question_id=qid, question_type=qtype, abstention=qid.endswith("_abs"), correct=correct
+        )
+
+    rep = summarize(
+        [
+            j("a", "multi-session", True),
+            j("b", "multi-session", False),
+            j("c_abs", "knowledge-update", True),
+            j("d", "knowledge-update", None),
+        ]
+    )
+    assert rep.overall.accuracy == 0.5 and rep.overall.n == 4
+    assert rep.by_type["multi-session"].accuracy == 0.5
+    assert rep.by_type["knowledge-update"].n == 2  # abstention counts inside its type
+    assert rep.abstention is not None and rep.abstention.accuracy == 1.0
+    assert rep.answerable is not None and rep.answerable.n == 3
+    assert rep.unusable_verdicts == 1
+    assert rep.overall.low <= rep.overall.accuracy <= rep.overall.high
+
+
+def test_split_is_a_fixed_partition() -> None:
+    pool = [instance(qid=f"{t}-{k:02d}", qtype=t) for t in QUESTION_TYPES for k in range(50)]
+    dev, test = split(pool, "dev"), split(pool, "test")
+    assert len(dev) == 150 and len(test) == 150
+    assert not {i.question_id for i in dev} & {i.question_id for i in test}
+    assert fingerprint(dev) == fingerprint(split(pool[::-1], "dev"))
+    assert split(pool, "all") == pool
+    with pytest.raises(ValueError):
+        split(pool, "train")

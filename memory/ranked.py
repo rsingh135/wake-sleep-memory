@@ -11,6 +11,10 @@ unchanged. C adds, at sleep, an LLM importance score for every new or rewritten 
 
 Each part can be switched off for the ablations, and the signal weights come from
 :class:`memory.importance.ImportanceConfig`.
+
+The sleep rewrite is told the budget, so in C (as in B) the LLM does most of the forgetting and
+the policy only handles what is left over. :mod:`memory.cache` is the store where the eviction
+policy is the only thing that forgets.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from harness.llm import LLM
-from memory.base import DecisionContext, truncate_lines
+from memory.base import DecisionContext
 from memory.importance import ImportanceConfig, forget, rank_for_recall, score_importance
 from memory.relevance import Relevance
 from memory.selfedit import SelfEditMemory
@@ -67,6 +71,4 @@ class RankedMemory(SelfEditMemory):
         chosen = rank_for_recall(
             self.items, query, self._relevance, ctx.time, budget_tokens, self.config
         )
-        for item in chosen:
-            item.recalls += 1
-        return truncate_lines([item.line for item in chosen], budget_tokens)
+        return self._show(chosen, ctx.time)

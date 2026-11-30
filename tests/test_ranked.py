@@ -158,3 +158,96 @@ def test_unscored_items_are_reported_as_a_failure() -> None:
     memory = _filled(llm, ["asks AI to translate drafts"])
     assert memory.items[0].importance is None
     assert memory.failures["importance"] == 1
+
+
+def _two_habits(**kw: Any) -> RankedMemory:
+    a, b = "drafts in WPS then asks AI to polish", "drafts in WPS and asks AI to translate"
+    llm = ImportanceLLM(
+        {a: 5, b: 5},
+        extract=[ops(("ADD", "", a), ("ADD", "", b))],
+        sleep=[rewrite((a, ["m1"]), (b, ["m2"]))],
+    )
+    return _filled(llm, [a, b], **kw)
+
+
+def test_a_recall_is_counted_on_the_items_shown_and_only_those() -> None:
+    memory = _two_habits()
+    a, b = memory.items
+    ctx = ctx_for(ev(10, app="wps.exe", summary="drafts in WPS then asks AI to polish"))
+    assert memory.recall(ctx, budget_tokens=approx_tokens(a.line) + 1) == a.line
+    assert (a.recalls, a.last_recalled) == (1, ctx.time)
+    assert (b.recalls, b.last_recalled) == (0, None)
+    assert a.last_access == ctx.time and b.last_access == b.last_supported
+
+
+def test_recall_frequency_moves_ranking_only_when_weighted() -> None:
+    from memory.importance import importance, recall_frequency, recency
+
+    memory = _two_habits()
+    a, b = memory.items
+    off, on = ImportanceConfig(), ImportanceConfig(w_recall=1.0)
+    a.recalls = 6
+    assert recall_frequency(b, on) == 0.0 < recall_frequency(a, on) < 1.0
+    assert importance(a, off) == importance(b, off)
+    assert importance(a, on) > importance(b, on)
+    # A recall counts as an access for recency, but only with the recall signal on.
+    a.last_recalled = a.last_supported + timedelta(days=7)
+    now = a.last_recalled
+    assert recency(a, now, on) == 1.0 and recency(a, now, off) == 0.5
+
+
+def test_recall_counts_survive_a_sleep_that_merges_items() -> None:
+    memory = _two_habits()
+    a, b = memory.items
+    a.recalls, a.last_recalled = 3, T0 + timedelta(hours=13)
+    b.recalls = 1
+    merged = "drafts in WPS then asks AI to polish or translate"
+    memory._llm.queues["selfedit_extract"].append(ops(("ADD", "", "uses Excel")))
+    memory._llm.queues["selfedit_sleep"].append(rewrite((merged, [a.id, b.id])))
+    memory.observe(ev(40))
+    memory.consolidate(T0 + timedelta(hours=36), budget_tokens=8000)
+    (item,) = memory.items
+    assert (item.text, item.recalls) == (merged, 4)
+    assert item.last_recalled == T0 + timedelta(hours=13)
+
+
+def test_a_wake_update_that_changes_the_text_is_scored_again() -> None:
+    old, new = "asks AI to translate drafts", "asks AI to translate and polish drafts"
+    llm = ImportanceLLM({old: 3, new: 9}, extract=[ops(("ADD", "", old))])
+    llm.queues["selfedit_sleep"].append(rewrite((old, ["m1"])))
+    memory = _filled(llm, [old])
+    assert round(memory.items[0].importance, 3) == round(2 / 9, 3)
+    llm.queues["selfedit_extract"].append(ops(("UPDATE", "m1", new)))
+    llm.queues["selfedit_sleep"].append(rewrite((new, ["m1"])))
+    memory.observe(ev(2))
+    memory.consolidate(T0 + timedelta(hours=36), budget_tokens=8000)
+    assert round(memory.items[0].importance, 3) == round(8 / 9, 3)
+
+
+def test_stats_say_whether_the_budget_ever_bound() -> None:
+    from harness.run import format_memory_stats, memory_stats
+
+    useful, noise = "asks AI to translate drafts", "opened a file once"
+
+    def run(budget: int) -> RankedMemory:
+        llm = ImportanceLLM(
+            {useful: 10, noise: 1},
+            extract=[ops(("ADD", "", noise), ("ADD", "", useful))],
+            sleep=[rewrite((noise, ["m1"]), (useful, ["m2"]))],
+        )
+        memory = RankedMemory(llm, batch_size=1)
+        memory.observe(ev(1))
+        memory.consolidate(T0 + timedelta(hours=12), budget_tokens=budget)
+        return memory
+
+    loose, tight = run(8000), run(approx_tokens(f"- {useful}") + 1)
+    assert (loose.stats["sleeps"], loose.stats["sleeps_over_budget"], loose.stats["items_cut"]) == (
+        1,
+        0,
+        0,
+    )
+    assert (tight.stats["sleeps_over_budget"], tight.stats["items_cut"]) == (1, 1)
+    stats = memory_stats({"u1": loose, "u2": tight, "u3": object()})
+    assert sorted(stats) == ["u1", "u2"]
+    line = format_memory_stats(stats, 400)
+    assert "at 1 of 2 sleeps (1 of 2 users), 1 memories cut" in line

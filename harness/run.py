@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Iterable
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -34,6 +35,9 @@ def main(
     data_dir: Annotated[Path, typer.Option()] = Path("data/raw"),
     recall_budget: Annotated[int, typer.Option(help="Memory tokens per decision.")] = 2000,
     store_budget: Annotated[int, typer.Option(help="Memory store tokens after sleep.")] = 8000,
+    sleep_interval: Annotated[
+        int, typer.Option(help="Also sleep every N minutes during activity; 0 means never.")
+    ] = 0,
     workers: Annotated[int, typer.Option(help="Users replayed in parallel.")] = 8,
     prompt_variant: Annotated[
         str, typer.Option(help=f"Decision prompt: {', '.join(VARIANTS)}.")
@@ -51,7 +55,10 @@ def main(
 
     llm = default_llm()
     cfg = RunConfig(
-        recall_budget=recall_budget, store_budget=store_budget, prompt_variant=prompt_variant
+        recall_budget=recall_budget,
+        store_budget=store_budget,
+        prompt_variant=prompt_variant,
+        sleep_interval=timedelta(minutes=sleep_interval) if sleep_interval else None,
     )
     factory = CONDITIONS[condition]
     memories: dict[str, MemoryModule] = {}
@@ -62,6 +69,7 @@ def main(
 
     records = run_condition(logs, chosen, make_memory, llm, cfg, workers)
     failures = memory_failures(memories.values())
+    stats = memory_stats(memories)
 
     out = Path("runs") / (name or condition) / "decisions.jsonl"
     write_records(records, out)
@@ -73,6 +81,7 @@ def main(
                 "samples": str(samples),
                 "samples_fingerprint": fingerprint(chosen),
                 "memory_failures": failures,
+                "memory_stats": stats,
                 **cfg.model_dump(mode="json"),
             },
             indent=2,
@@ -84,6 +93,8 @@ def main(
     )
     if failures:
         typer.echo(f"memory failures (unusable or cut-off LLM replies): {failures}")
+    if stats:
+        typer.echo(format_memory_stats(stats, cfg.store_budget))
     typer.echo(f"records -> {out}  (decision set {fingerprint(chosen)})")
 
 
@@ -93,6 +104,44 @@ def memory_failures(memories: Iterable[MemoryModule]) -> dict[str, int]:
     for memory in memories:
         total.update(getattr(memory, "failures", None) or {})
     return dict(sorted(total.items()))
+
+
+def memory_stats(memories: dict[str, MemoryModule]) -> dict[str, dict[str, int]]:
+    """Per user, the ``stats`` counters of memory modules that keep them (B, C)."""
+    return {
+        user: dict(sorted(stats.items()))
+        for user, memory in sorted(memories.items())
+        if (stats := getattr(memory, "stats", None))
+    }
+
+
+def format_memory_stats(stats: dict[str, dict[str, int]], store_budget: int) -> str:
+    """One line saying whether the store budget ever bound, so a null result can be read."""
+    sleeps = sum(s.get("sleeps", 0) for s in stats.values())
+    over = sum(s.get("sleeps_over_budget", 0) for s in stats.values())
+    cut = sum(s.get("items_cut", 0) for s in stats.values())
+    bound = sum(1 for s in stats.values() if s.get("sleeps_over_budget", 0))
+    peak = max(s.get("peak_store_tokens", 0) for s in stats.values())
+    line = (
+        f"forgetting: store over its {store_budget}-token budget at {over} of {sleeps} sleeps "
+        f"({bound} of {len(stats)} users), {cut} memories cut; peak store {peak} tokens"
+    )
+    coherence = {
+        key: sum(s.get(key, 0) for s in stats.values())
+        for key in (
+            "reads_during_sleep",
+            "stale_reads",
+            "evicted_in_use",
+            "lost_writes",
+            "lost_recalls",
+            "aborted_evictions",
+            "commits_over_budget",
+            "replans",
+        )
+    }
+    if any(coherence.values()):
+        line += "\ncoherence: " + ", ".join(f"{k} {v}" for k, v in coherence.items())
+    return line
 
 
 if __name__ == "__main__":

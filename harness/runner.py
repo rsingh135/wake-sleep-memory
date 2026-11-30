@@ -3,7 +3,8 @@
 For each user, events are fed to ``memory.observe`` in time order. Before a decision at time
 ``t``, every event that started before ``t`` has been observed and nothing else. Sleep
 (``memory.consolidate``) runs when the calendar day changes or after a long idle gap, before
-the first event of the new period is observed.
+the first event of the new period is observed. With ``sleep_interval`` set it also runs every
+that often while the person is active, as an always-on agent's background sleep would.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ def finished_history(events: list[Event], t: datetime, window: timedelta) -> lis
 class RunConfig(BaseModel):
     window: timedelta = timedelta(minutes=5)
     sleep_gap: timedelta = timedelta(hours=4)
+    sleep_interval: timedelta | None = None  # also sleep this often during activity
     recall_budget: int = 2000
     store_budget: int = 8000
     decision_effort: str = "low"
@@ -58,6 +60,9 @@ def _sleeps_before(prev: Event | None, nxt: Event, gap: timedelta) -> bool:
 def sleep_times(log: UserLog, gap: timedelta) -> list[datetime]:
     """Start times of the events that :func:`replay_user` consolidates before observing.
 
+    Interval sleeps (``RunConfig.sleep_interval``) are not included: this counts the day and
+    idle-gap sleeps that the history strata are defined on.
+
     A decision at ``t`` has slept ``bisect_left(sleep_times(...), t)`` times, except in the rare
     case where an event still running at ``t`` holds back the events after it (and their
     sleeps) until it ends.
@@ -76,13 +81,16 @@ def replay_user(
     events = log.events
     records: list[DecisionRecord] = []
     i = 0  # next event to observe
+    slept = events[0].start if events else None  # last sleep, or the start of the log
     for s in sorted(samples, key=lambda s: s.time):
         # An event is known once it has ended: one still running at the decision time would
         # show its end time and a summary of what happens after it.
         while i < len(events) and events[i].start < s.time and events[i].end <= s.time:
             prev = events[i - 1] if i else None
-            if _sleeps_before(prev, events[i], cfg.sleep_gap):
+            due = cfg.sleep_interval and events[i].start - slept >= cfg.sleep_interval
+            if _sleeps_before(prev, events[i], cfg.sleep_gap) or due:
                 memory.consolidate(events[i].start, cfg.store_budget)
+                slept = events[i].start
             memory.observe(events[i])
             i += 1
         assert all(e.end <= s.time for e in events[:i])

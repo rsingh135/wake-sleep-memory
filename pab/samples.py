@@ -128,9 +128,10 @@ def _context_app(history: list[Event]) -> str:
     return history[-1].application if history else ""
 
 
-def build_user_samples(log: UserLog, cfg: SampleConfig) -> list[DecisionSample]:
-    """Positives and matched hard negatives for one user."""
-    rng = random.Random(f"{cfg.seed}:{log.user_id}")
+def candidates(
+    log: UserLog, cfg: SampleConfig
+) -> tuple[list[DecisionSample], list[DecisionSample]]:
+    """Every moment a decision could be asked for: ``(positives, negative pool)``."""
     events = log.events
     day_split = split_days(log, cfg.warmup_frac)
     llm_events = [e for e in events if e.is_llm]
@@ -179,6 +180,13 @@ def build_user_samples(log: UserLog, cfg: SampleConfig) -> list[DecisionSample]:
         for i, e in enumerate(events)
         if not e.is_llm and not just_left_llm(i) and (s := make(e, False))
     ]
+    return positives, pool
+
+
+def build_user_samples(log: UserLog, cfg: SampleConfig) -> list[DecisionSample]:
+    """Positives and matched hard negatives for one user."""
+    rng = random.Random(f"{cfg.seed}:{log.user_id}")
+    positives, pool = candidates(log, cfg)
 
     # Index the negative pool by (split, context app) for hard-negative matching.
     by_key: dict[tuple[str, str], list[DecisionSample]] = defaultdict(list)
