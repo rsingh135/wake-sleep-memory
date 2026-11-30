@@ -171,11 +171,13 @@ def test_external_judge_exports_our_prompts_in_batches(tmp_path: Path) -> None:
 
 
 def test_external_judge_scores_replies_with_our_verdict_rule(tmp_path: Path) -> None:
-    from longmemeval.judge_external import score_run
+    from longmemeval.judge_external import export_batches, score_run
 
     instances = _write_run(tmp_path, ["a", "b", "c_abs"])
-    _write_verdicts(tmp_path / "judge" / "batch-000.verdicts.jsonl", {"a": "Matches.\nyes"})
-    _write_verdicts(tmp_path / "judge" / "batch-001.verdicts.jsonl", {"b": "no", "c_abs": "unsure"})
+    export_batches(tmp_path, instances, batch_size=2)
+    judge_dir = tmp_path / "judge"
+    _write_verdicts(judge_dir / "batch-000.verdicts.jsonl", {"a": "Matches.\nyes", "b": "no"})
+    _write_verdicts(judge_dir / "batch-001.verdicts.jsonl", {"c_abs": "unsure"})
     report = score_run(tmp_path, instances, judge_label="opus-medium")
     scores = json.loads((tmp_path / "scores.json").read_text())
     judged = [json.loads(line) for line in (tmp_path / "judged.jsonl").read_text().splitlines()]
@@ -189,15 +191,16 @@ def test_external_judge_scores_replies_with_our_verdict_rule(tmp_path: Path) -> 
     ("replies", "problem"),
     [
         ({"a": "yes"}, "no verdict for 1"),
-        ({"a": "yes", "b": "no", "zzz": "yes"}, "not in the run"),
+        ({"a": "yes", "zzz": "yes"}, "does not answer the questions of batch-000.jsonl"),
     ],
 )
 def test_external_judge_refuses_verdicts_that_do_not_match_the_run(
     tmp_path: Path, replies: dict[str, str], problem: str
 ) -> None:
-    from longmemeval.judge_external import VerdictMismatchError, score_run
+    from longmemeval.judge_external import VerdictMismatchError, export_batches, score_run
 
     instances = _write_run(tmp_path, ["a", "b"])
+    export_batches(tmp_path, instances, batch_size=1)
     _write_verdicts(tmp_path / "judge" / "batch-000.verdicts.jsonl", replies)
     with pytest.raises(VerdictMismatchError, match=problem):
         score_run(tmp_path, instances, judge_label="j")
@@ -205,13 +208,109 @@ def test_external_judge_refuses_verdicts_that_do_not_match_the_run(
 
 
 def test_external_judge_refuses_a_question_judged_twice(tmp_path: Path) -> None:
+    from longmemeval.judge_external import VerdictMismatchError, export_batches, score_run
+
+    instances = _write_run(tmp_path, ["a"])
+    export_batches(tmp_path, instances, batch_size=1)
+    judge_dir = tmp_path / "judge"
+    # A hand-made second batch repeating the question.
+    (judge_dir / "batch-001.jsonl").write_text((judge_dir / "batch-000.jsonl").read_text())
+    _write_verdicts(judge_dir / "batch-000.verdicts.jsonl", {"a": "yes"})
+    _write_verdicts(judge_dir / "batch-001.verdicts.jsonl", {"a": "no"})
+    with pytest.raises(VerdictMismatchError, match="judged twice"):
+        score_run(tmp_path, instances, judge_label="j")
+
+
+def test_external_judge_refuses_verdicts_without_their_batch(tmp_path: Path) -> None:
     from longmemeval.judge_external import VerdictMismatchError, score_run
 
     instances = _write_run(tmp_path, ["a"])
     _write_verdicts(tmp_path / "judge" / "batch-000.verdicts.jsonl", {"a": "yes"})
-    _write_verdicts(tmp_path / "judge" / "batch-001.verdicts.jsonl", {"a": "no"})
-    with pytest.raises(VerdictMismatchError, match="judged twice"):
+    with pytest.raises(VerdictMismatchError, match="has no batch-000.jsonl"):
         score_run(tmp_path, instances, judge_label="j")
+
+
+def test_external_judge_export_drops_verdicts_of_the_previous_export(tmp_path: Path) -> None:
+    from longmemeval.judge_external import export_batches
+
+    instances = _write_run(tmp_path, ["a", "b"])
+    _write_verdicts(tmp_path / "judge" / "batch-000.verdicts.jsonl", {"a": "yes", "b": "no"})
+    export_batches(tmp_path, instances, batch_size=2)
+    assert sorted(p.name for p in (tmp_path / "judge").iterdir()) == [
+        "SYSTEM.txt",
+        "batch-000.jsonl",
+    ]
+
+
+def test_external_judge_refuses_verdicts_for_answers_that_changed(tmp_path: Path) -> None:
+    from longmemeval.judge_external import VerdictMismatchError, export_batches, score_run
+
+    instances = _write_run(tmp_path, ["a", "b"])
+    export_batches(tmp_path, instances, batch_size=2)
+    _write_verdicts(tmp_path / "judge" / "batch-000.verdicts.jsonl", {"a": "yes", "b": "no"})
+    _write_run(tmp_path, ["a", "b"], hypothesis="red")  # the run is answered again
+    with pytest.raises(VerdictMismatchError, match="batch-000.jsonl.*re-export"):
+        score_run(tmp_path, instances, judge_label="j")
+
+
+def test_external_judge_refuses_verdicts_out_of_step_with_their_batch(tmp_path: Path) -> None:
+    from longmemeval.judge_external import VerdictMismatchError, export_batches, score_run
+
+    instances = _write_run(tmp_path, ["a", "b"])
+    export_batches(tmp_path, instances, batch_size=2)
+    _write_verdicts(tmp_path / "judge" / "batch-000.verdicts.jsonl", {"b": "no", "a": "yes"})
+    with pytest.raises(
+        VerdictMismatchError, match="does not answer the questions of batch-000.jsonl"
+    ):
+        score_run(tmp_path, instances, judge_label="j")
+
+
+def test_external_judge_refuses_answers_it_cannot_grade(tmp_path: Path) -> None:
+    from longmemeval.judge_external import VerdictMismatchError, export_batches
+
+    instances = _write_run(tmp_path, ["a", "b"])
+    with pytest.raises(VerdictMismatchError, match="not questions of this variant"):
+        export_batches(tmp_path, {"a": instances["a"]}, batch_size=2)
+    answers = (tmp_path / "answers.jsonl").read_text().splitlines()
+    (tmp_path / "answers.jsonl").write_text("\n".join([answers[0], answers[0]]) + "\n")
+    with pytest.raises(VerdictMismatchError, match="answered more than once"):
+        export_batches(tmp_path, instances, batch_size=2)
+
+
+def test_run_records_effort_answer_room_and_tier_in_config(tmp_path, monkeypatch) -> None:
+    import longmemeval.run as run_mod
+    from harness.llm import OPENAI_COMPAT_TIER
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "longmemeval_s_cleaned.json").write_text(json.dumps([raw("a"), raw("b")]))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(OPENAI_COMPAT_TIER, "flex")
+    llm = FakeLLM("blue")
+    monkeypatch.setattr(run_mod, "default_llm", lambda: llm)
+    args = dict(
+        condition="none",
+        variant="s",
+        split_name="dev",
+        final=False,
+        n=0,
+        history_budget=10,
+        store_budget=4000,
+        data_dir=data,
+        workers=1,
+    )
+    run_mod.main(name="open", model="glm", effort="max", max_tokens=2048, **args)
+    run_mod.main(name="claude", model="claude-haiku-5-5", effort=None, max_tokens=1024, **args)
+    open_cfg = json.loads((tmp_path / "runs" / "open" / "config.json").read_text())
+    claude_cfg = json.loads((tmp_path / "runs" / "claude" / "config.json").read_text())
+    print("config.json (open model):", open_cfg)
+    assert (open_cfg["effort"], open_cfg["max_tokens"], open_cfg["service_tier"]) == (
+        "max",
+        2048,
+        "flex",
+    )
+    assert claude_cfg["service_tier"] is None  # the tier is an open-endpoint setting
+    assert llm.efforts == ["max", "max", None, None]
 
 
 @pytest.mark.parametrize(
