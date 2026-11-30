@@ -106,10 +106,17 @@ def run(
     history_budget: int,
     workers: int = 8,
     effort: str | None = None,
+    max_tokens: int = 1024,
 ) -> list[Answer]:
     def one(instance: Instance) -> Answer:
         return answer(
-            llm, instance, condition, model=model, history_budget=history_budget, effort=effort
+            llm,
+            instance,
+            condition,
+            model=model,
+            history_budget=history_budget,
+            effort=effort,
+            max_tokens=max_tokens,
         )
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -147,6 +154,12 @@ def main(
             "the server's default when left out."
         ),
     ] = None,
+    max_tokens: Annotated[
+        int,
+        typer.Option(
+            help="Room for the visible answer. Reasoning gets its own room on top, by --effort."
+        ),
+    ] = 1024,
     history_budget: Annotated[
         int,
         typer.Option(
@@ -183,6 +196,7 @@ def main(
         history_budget=history_budget,
         workers=workers,
         effort=effort,
+        max_tokens=max_tokens,
     )
     out = Path("runs") / (name or f"lme-{condition}") / "answers.jsonl"
     write_answers(answers, out)
@@ -194,6 +208,7 @@ def main(
                 "variant": variant,
                 "model": model,
                 "effort": effort,
+                "max_tokens": max_tokens,
                 "split": split_name,
                 "n": len(instances),
                 "questions_fingerprint": fingerprint(instances),
