@@ -13,6 +13,8 @@ import os
 import re
 import sqlite3
 import threading
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -189,8 +191,27 @@ class MissingCredentialsError(RuntimeError):
     pass
 
 
+class BackgroundResponseError(RuntimeError):
+    """A background response failed, was cancelled, or did not finish in time."""
+
+
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _STOP_REASONS = {"stop": "end_turn", "length": "max_tokens", "content_filter": "refusal"}
+_INCOMPLETE_REASONS = {"max_output_tokens": "max_tokens", "content_filter": "refusal"}
+_PENDING = ("queued", "in_progress")
+
+# Service tiers an endpoint serves only as background responses that the caller polls (Sail
+# Research's flex tier); every other tier is a synchronous chat completion.
+BACKGROUND_TIERS = frozenset({"flex"})
+# A reasoning model's thinking is billed against the same output cap as its answer, so a cap
+# sized for the answer can be used up before the answer starts. Callers keep passing the room
+# the visible answer needs; this much is added on top for the thinking, by effort. ``minimal``
+# adds nothing, which keeps requests made before this table existed unchanged. The sizes are
+# generous guesses, not measured: a reply that still comes back cut off means raise them.
+REASONING_ROOM = {"low": 8192, "medium": 24576, "high": 49152, "max": 65536}
+POLL_SECONDS = 10.0
+# Sail's flex tier may queue a first request for up to an hour; allow twice that.
+BACKGROUND_DEADLINE_SECONDS = 2 * 3600.0
 
 
 def extract_json(text: str) -> str:
@@ -206,17 +227,29 @@ class OpenAICompatLLM:
     """Any model behind an OpenAI-compatible chat endpoint (open models, hosted or local).
 
     Structured output is asked for in the prompt and cut out of the reply, because support
-    for a schema parameter differs between servers. ``effort`` has no equivalent and is
-    ignored. Reasoning printed inside ``<think>`` tags is removed from the reply.
+    for a schema parameter differs between servers. ``effort`` is sent as the reasoning
+    effort, for servers that serve reasoning models. Reasoning printed inside ``<think>``
+    tags is removed from the reply; reasoning returned in its own field is never read.
+
+    ``service_tier`` picks the endpoint's queue. A tier in :data:`BACKGROUND_TIERS` is
+    served only as a background response, so the request is submitted and then polled.
     """
 
     def __init__(
-        self, cache: ResponseCache, cost_log: CostLog, client: Any, base_url: str = ""
+        self,
+        cache: ResponseCache,
+        cost_log: CostLog,
+        client: Any,
+        base_url: str = "",
+        service_tier: str | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._client = client
         self._cache = cache
         self._cost = cost_log
         self._base_url = base_url
+        self._service_tier = service_tier
+        self._sleep = sleep
 
     def complete(
         self,
@@ -243,28 +276,89 @@ class OpenAICompatLLM:
                 {"role": "user", "content": prompt},
             ],
         }
+        if effort:
+            params["reasoning_effort"] = effort
         # The same model name on another server is another model: key on the endpoint too.
+        # The service tier is left out: it changes the queue, not the model or the request.
         key = request_key({"provider": "openai-compat", "base_url": self._base_url, **params})
         if hit := self._cache.get(key):
             return hit.model_copy(update={"from_cache": True})
 
-        response = self._client.chat.completions.create(**params)
-        choice = response.choices[0]
-        text = _THINK.sub("", choice.message.content or "").strip()
-        u = response.usage
+        # After the cache key: the room changes only whether a reply is cut off, and cut-off
+        # replies are never cached.
+        sent = {**params, "max_tokens": max_tokens + REASONING_ROOM.get(effort or "", 0)}
+        if self._service_tier in BACKGROUND_TIERS:
+            raw, stop_reason, usage = self._background(sent)
+        else:
+            raw, stop_reason, usage = self._chat(sent)
+        text = _THINK.sub("", raw).strip()
         completion = Completion(
             text=extract_json(text) if schema else text,
             model=model,
-            stop_reason=_STOP_REASONS.get(choice.finish_reason, choice.finish_reason),
-            usage=Usage(
-                input_tokens=getattr(u, "prompt_tokens", 0) or 0,
-                output_tokens=getattr(u, "completion_tokens", 0) or 0,
-            ),
+            stop_reason=stop_reason,
+            usage=usage,
         )
         self._cost.record(completion, tag)
         if completion.stop_reason == "end_turn":
             self._cache.put(key, completion)
         return completion
+
+    def _chat(self, params: dict[str, Any]) -> tuple[str, str | None, Usage]:
+        tier = {"service_tier": self._service_tier} if self._service_tier else {}
+        response = self._client.chat.completions.create(**params, **tier)
+        choice = response.choices[0]
+        u = response.usage
+        return (
+            choice.message.content or "",
+            _STOP_REASONS.get(choice.finish_reason, choice.finish_reason),
+            Usage(
+                input_tokens=getattr(u, "prompt_tokens", 0) or 0,
+                output_tokens=getattr(u, "completion_tokens", 0) or 0,
+            ),
+        )
+
+    def _background(self, params: dict[str, Any]) -> tuple[str, str | None, Usage]:
+        """The same request through the Responses API in background mode, polled to the end."""
+        system, user = (m["content"] for m in params["messages"])
+        request: dict[str, Any] = {
+            "model": params["model"],
+            "instructions": system,
+            "input": user,
+            "max_output_tokens": params["max_tokens"],
+            "temperature": params["temperature"],
+        }
+        if "reasoning_effort" in params:
+            request["reasoning"] = {"effort": params["reasoning_effort"]}
+        response = self._client.responses.create(
+            **request, background=True, service_tier=self._service_tier
+        )
+        waited = 0.0
+        while response.status in _PENDING:
+            if waited >= BACKGROUND_DEADLINE_SECONDS:
+                raise BackgroundResponseError(
+                    f"response {response.id} still {response.status} after {waited:.0f}s"
+                )
+            self._sleep(POLL_SECONDS)
+            waited += POLL_SECONDS
+            response = self._client.responses.retrieve(response.id)
+        if response.status == "completed":
+            stop_reason: str | None = "end_turn"
+        elif response.status == "incomplete":
+            reason = response.incomplete_details.reason if response.incomplete_details else None
+            stop_reason = _INCOMPLETE_REASONS.get(reason, reason)
+        else:
+            error = response.error
+            detail = f"{error.code}: {error.message}" if error else "no error given"
+            raise BackgroundResponseError(f"response {response.id} {response.status}: {detail}")
+        u = response.usage
+        return (
+            response.output_text or "",
+            stop_reason,
+            Usage(
+                input_tokens=getattr(u, "input_tokens", 0) or 0,
+                output_tokens=getattr(u, "output_tokens", 0) or 0,
+            ),
+        )
 
 
 # Credentials for the harness alone. Tools that read ANTHROPIC_API_KEY or OPENAI_API_KEY from
@@ -273,6 +367,7 @@ class OpenAICompatLLM:
 HARNESS_KEY = "HARNESS_ANTHROPIC_API_KEY"
 OPENAI_COMPAT_KEY = "HARNESS_OPENAI_API_KEY"
 OPENAI_COMPAT_URL = "HARNESS_OPENAI_BASE_URL"
+OPENAI_COMPAT_TIER = "HARNESS_OPENAI_SERVICE_TIER"  # optional
 
 
 def env_value(name: str, env_file: Path = Path(".env")) -> str | None:
@@ -347,7 +442,13 @@ class RoutingLLM:
                 import openai
 
                 client = openai.OpenAI(base_url=url, api_key=key, max_retries=6)
-                self._compat = OpenAICompatLLM(self._cache, self._cost, client, base_url=url)
+                self._compat = OpenAICompatLLM(
+                    self._cache,
+                    self._cost,
+                    client,
+                    base_url=url,
+                    service_tier=env_value(OPENAI_COMPAT_TIER),
+                )
             return self._compat
 
     def complete(self, *, model: str, **kwargs: Any) -> Completion:

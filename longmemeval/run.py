@@ -73,6 +73,7 @@ def answer(
     model: str,
     history_budget: int,
     max_tokens: int = 1024,
+    effort: str | None = None,
 ) -> Answer:
     history = condition.history(instance, history_budget)
     completion = llm.complete(
@@ -80,6 +81,7 @@ def answer(
         system=SYSTEM,
         prompt=build_prompt(instance, history, condition.heading),
         max_tokens=max_tokens,
+        effort=effort,
         tag="lme_answer",
     )
     return Answer(
@@ -103,9 +105,19 @@ def run(
     model: str,
     history_budget: int,
     workers: int = 8,
+    effort: str | None = None,
+    max_tokens: int = 1024,
 ) -> list[Answer]:
     def one(instance: Instance) -> Answer:
-        return answer(llm, instance, condition, model=model, history_budget=history_budget)
+        return answer(
+            llm,
+            instance,
+            condition,
+            model=model,
+            history_budget=history_budget,
+            effort=effort,
+            max_tokens=max_tokens,
+        )
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(one, instances))
@@ -135,6 +147,19 @@ def main(
     ] = False,
     n: Annotated[int, typer.Option(help="Fewer questions from the split; 0 means all of it.")] = 0,
     model: Annotated[str, typer.Option(help="Model that answers.")] = DECISION_MODEL,
+    effort: Annotated[
+        str | None,
+        typer.Option(
+            help="Reasoning effort of the answering model (e.g. minimal, low, medium); "
+            "the server's default when left out."
+        ),
+    ] = None,
+    max_tokens: Annotated[
+        int,
+        typer.Option(
+            help="Room for the visible answer. Reasoning gets its own room on top, by --effort."
+        ),
+    ] = 1024,
     history_budget: Annotated[
         int,
         typer.Option(
@@ -170,6 +195,8 @@ def main(
         model=model,
         history_budget=history_budget,
         workers=workers,
+        effort=effort,
+        max_tokens=max_tokens,
     )
     out = Path("runs") / (name or f"lme-{condition}") / "answers.jsonl"
     write_answers(answers, out)
@@ -180,6 +207,8 @@ def main(
                 "condition": condition,
                 "variant": variant,
                 "model": model,
+                "effort": effort,
+                "max_tokens": max_tokens,
                 "split": split_name,
                 "n": len(instances),
                 "questions_fingerprint": fingerprint(instances),

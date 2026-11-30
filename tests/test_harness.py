@@ -208,6 +208,142 @@ def test_openai_compat_does_not_cache_cut_off_replies(tmp_path) -> None:
     assert len(client.calls) == 2
 
 
+def test_openai_compat_sends_effort_and_service_tier(tmp_path) -> None:
+    from harness.llm import OpenAICompatLLM
+
+    client = _FakeOpenAI("391")
+    cache = ResponseCache(tmp_path / "c.sqlite")
+    cost = CostLog(tmp_path / "cost.jsonl")
+    llm = OpenAICompatLLM(cache, cost, client, base_url="u", service_tier="balanced")
+    llm.complete(model="glm", system="s", prompt="p", effort="minimal")
+    print("request sent:", client.calls[0])
+    assert client.calls[0]["reasoning_effort"] == "minimal"
+    assert client.calls[0]["service_tier"] == "balanced"
+    # Effort changes the answer, so it is part of the cache key; the tier only changes the
+    # queue, so the same request on another tier is served from the cache.
+    llm.complete(model="glm", system="s", prompt="p", effort="low")
+    assert len(client.calls) == 2
+    other_tier = OpenAICompatLLM(cache, cost, client, base_url="u", service_tier="asap")
+    assert other_tier.complete(model="glm", system="s", prompt="p", effort="minimal").from_cache
+    # No effort, no tier: the request carries neither field.
+    OpenAICompatLLM(cache, cost, client, base_url="u").complete(model="glm", system="s", prompt="q")
+    assert "reasoning_effort" not in client.calls[-1] and "service_tier" not in client.calls[-1]
+
+
+class _FakeBackground:
+    """Mimics ``client.responses`` for background (flex) requests: queued, then the given
+    sequence of statuses on each ``retrieve``."""
+
+    def __init__(self, statuses: list[str], text: str = "391", incomplete: str | None = None):
+        from types import SimpleNamespace as NS
+
+        self.created: list[dict] = []
+        self.retrieved: list[str] = []
+        self._statuses = statuses
+
+        def response(status: str) -> object:
+            return NS(
+                id="resp_1",
+                status=status,
+                output_text=text if status in ("completed", "incomplete") else "",
+                incomplete_details=NS(reason=incomplete) if incomplete else None,
+                error=NS(code="server_error", message="boom") if status == "failed" else None,
+                usage=NS(input_tokens=35, output_tokens=4),
+            )
+
+        def create(**params: object) -> object:
+            self.created.append(params)
+            return response("queued")
+
+        def retrieve(response_id: str) -> object:
+            self.retrieved.append(response_id)
+            return response(self._statuses[len(self.retrieved) - 1])
+
+        self.responses = NS(create=create, retrieve=retrieve)
+        self.chat = NS(completions=NS(create=self._no_sync))
+
+    @staticmethod
+    def _no_sync(**_: object) -> object:
+        raise AssertionError("a flex request must not use synchronous chat completions")
+
+
+def _flex_llm(tmp_path, client):
+    from harness.llm import OpenAICompatLLM
+
+    naps: list[float] = []
+    llm = OpenAICompatLLM(
+        ResponseCache(tmp_path / "c.sqlite"),
+        CostLog(tmp_path / "cost.jsonl"),
+        client,
+        base_url="u",
+        service_tier="flex",
+        sleep=naps.append,
+    )
+    return llm, naps
+
+
+def test_flex_tier_runs_as_a_polled_background_response(tmp_path) -> None:
+    client = _FakeBackground(["in_progress", "completed"], text="<think>x</think>391")
+    llm, naps = _flex_llm(tmp_path, client)
+    out = llm.complete(model="qwen", system="s", prompt="p", max_tokens=99, effort="minimal")
+    print("background request:", client.created[0], "polls:", client.retrieved, "naps:", naps)
+    assert client.created[0] == {
+        "model": "qwen",
+        "instructions": "s",
+        "input": "p",
+        "max_output_tokens": 99,
+        "temperature": 0,
+        "reasoning": {"effort": "minimal"},
+        "background": True,
+        "service_tier": "flex",
+    }
+    assert client.retrieved == ["resp_1", "resp_1"] and len(naps) == 2
+    assert out.text == "391" and out.stop_reason == "end_turn"
+    assert (out.usage.input_tokens, out.usage.output_tokens) == (35, 4)
+    again = llm.complete(model="qwen", system="s", prompt="p", max_tokens=99, effort="minimal")
+    assert again.from_cache
+
+
+def test_flex_cut_off_is_not_cached_and_a_failed_response_raises(tmp_path) -> None:
+    import pytest
+
+    from harness.llm import BackgroundResponseError
+
+    client = _FakeBackground(["incomplete", "incomplete"], incomplete="max_output_tokens")
+    llm, _ = _flex_llm(tmp_path, client)
+    assert llm.complete(model="qwen", system="s", prompt="p").stop_reason == "max_tokens"
+    llm.complete(model="qwen", system="s", prompt="p")
+    assert len(client.created) == 2
+
+    failing, _ = _flex_llm(tmp_path / "f", _FakeBackground(["failed"]))
+    with pytest.raises(BackgroundResponseError, match="failed.*boom"):
+        failing.complete(model="qwen", system="s", prompt="p")
+
+
+def test_flex_gives_up_after_the_deadline(tmp_path) -> None:
+    import pytest
+
+    from harness.llm import BACKGROUND_DEADLINE_SECONDS, POLL_SECONDS, BackgroundResponseError
+
+    polls = int(BACKGROUND_DEADLINE_SECONDS / POLL_SECONDS) + 1
+    llm, naps = _flex_llm(tmp_path, _FakeBackground(["queued"] * polls))
+    with pytest.raises(BackgroundResponseError, match="still queued"):
+        llm.complete(model="qwen", system="s", prompt="p")
+    assert sum(naps) >= BACKGROUND_DEADLINE_SECONDS
+
+
+def test_routing_reads_the_service_tier_from_env(tmp_path, monkeypatch) -> None:
+    from harness.llm import OPENAI_COMPAT_KEY, OPENAI_COMPAT_TIER, OPENAI_COMPAT_URL, RoutingLLM
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(OPENAI_COMPAT_URL, "http://localhost:1/v1")
+    monkeypatch.setenv(OPENAI_COMPAT_KEY, "EMPTY")
+    monkeypatch.setenv(OPENAI_COMPAT_TIER, "flex")
+    assert RoutingLLM(tmp_path / "runs")._open()._service_tier == "flex"
+    monkeypatch.delenv(OPENAI_COMPAT_TIER)
+    assert RoutingLLM(tmp_path / "runs")._open()._service_tier is None
+
+
 def test_routing_needs_only_the_credentials_it_uses(tmp_path, monkeypatch) -> None:
     import pytest
 
@@ -239,3 +375,26 @@ def test_decision_query_defaults_to_recent_activity_and_can_be_explicit() -> Non
     assert e.query_text == f"{e.application} {e.window} {e.summary}"
     assert ctx.query_text == f"{e.query_text}\n{e.query_text}"
     assert DecisionContext("u", datetime(2025, 1, 1), [e], query="q?").query_text == "q?"
+
+
+def test_reasoning_gets_room_on_top_of_the_answer_cap_without_changing_the_cache_key(
+    tmp_path,
+) -> None:
+    from harness.llm import REASONING_ROOM, OpenAICompatLLM
+
+    client = _FakeOpenAI("ok")
+    llm = OpenAICompatLLM(
+        ResponseCache(tmp_path / "c.sqlite"), CostLog(tmp_path / "cost.jsonl"), client
+    )
+    sent = []
+    for effort in (None, "minimal", "medium"):
+        llm.complete(model="m", system="s", prompt="p", max_tokens=1000, effort=effort)
+        sent.append(client.calls[-1]["max_tokens"])
+    assert sent == [1000, 1000, 1000 + REASONING_ROOM["medium"]]
+    # The room is not part of the request identity: changing it later keeps cached answers.
+    REASONING_ROOM["medium"] += 1
+    try:
+        again = llm.complete(model="m", system="s", prompt="p", max_tokens=1000, effort="medium")
+    finally:
+        REASONING_ROOM["medium"] -= 1
+    assert again.from_cache
