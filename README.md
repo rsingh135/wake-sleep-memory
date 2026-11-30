@@ -90,6 +90,37 @@ The report also splits results by active days of history before each decision (<
 this reads the event logs in `data/raw` (`--data-dir`) for prior sleeps and users' total days.
 Pilot numbers so far are in [`docs/results.md`](docs/results.md).
 
+## LongMemEval
+
+A second benchmark: 500 questions about long multi-session chat histories
+([Wu et al., 2024](https://github.com/xiaowu0162/LongMemEval)). The dataset is downloaded
+from Hugging Face into `data/longmemeval/` and is never committed; its licence is not stated
+in the benchmark's README, so treat it like the rest of `data/`.
+
+```bash
+uv run python -m longmemeval.loader --variant oracle   # 15 MB: evidence sessions only
+uv run python -m longmemeval.loader --variant s        # 277 MB: about 48 sessions per question
+uv run python -m longmemeval.run --condition full --variant s --history-budget 100000
+uv run python -m longmemeval.judge runs/lme-full --variant s
+```
+
+| Condition | What the answering model sees |
+|---|---|
+| `none` | the question only |
+| `full` | every session, the oldest dropped until the rest fit `--history-budget` |
+| `evidence` | only the sessions marked as evidence: perfect retrieval, the ceiling |
+
+- `--model` picks the answering model, `--n` a subset with every question type in proportion.
+- Histories in `s` are 115k to 130k tokens by the harness ruler (`approx_tokens`), so `full`
+  at the default budget already drops old sessions; set the budget to what the model under
+  test can hold.
+- `longmemeval.judge` grades each answer with one LLM call and prints accuracy overall, per
+  question type, and on answerable and abstention questions, with bootstrap intervals. Its
+  prompts and judge model are ours, not the paper's, so compare its numbers between our own
+  runs only. `answers.jsonl` has the fields the benchmark's own scorer reads, for published
+  protocol numbers.
+- A memory condition for this benchmark implements `longmemeval.conditions.Condition`.
+
 ## Your own screen, as a qualitative check
 
 [screenpipe](https://github.com/screenpipe/screenpipe) records your screen locally into
