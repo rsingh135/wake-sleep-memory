@@ -151,10 +151,11 @@ def make_llm(create=None, base_url=None):
 def lme(cond, model, workers, name, llm):
     from longmemeval.conditions import CONDITIONS
     from longmemeval.loader import fingerprint, load, path_of, split
-    from longmemeval.run import run, write_answers
+    from longmemeval.run import run
 
     inst = split(load(path_of("s")), "dev")
     budget = 1_046_576
+    out = Path("runs") / name / "answers.jsonl"
     ans = run(
         llm,
         inst,
@@ -162,9 +163,8 @@ def lme(cond, model, workers, name, llm):
         model=model,
         history_budget=budget,
         workers=workers,
+        out=out,
     )
-    out = Path("runs") / name / "answers.jsonl"
-    write_answers(ans, out)
     (out.parent / "config.json").write_text(
         json.dumps(
             {
