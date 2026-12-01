@@ -74,6 +74,9 @@ Credentials: put `HARNESS_ANTHROPIC_API_KEY=...` in a `.env` file in the repo ro
 `ANTHROPIC_API_KEY` from your shell are unaffected. `ANTHROPIC_API_KEY` and `ant auth login`
 still work when the harness variable is absent.
 
+`--model` picks the model that decides; each decision record names it, and the report's cost
+line prices it. A memory module's own calls (note writing, sleep) keep their own models.
+
 The decision prompt defaults to `evidence` (chosen in `docs/results.md`, 2026-11-16);
 `--prompt-variant v1` reproduces the earlier pilots. Responses are cached in `runs/llm_cache.sqlite` (reruns are free) and every billed call is
 logged to `runs/cost.jsonl`. Timing metrics follow the benchmark (accuracy, precision,
