@@ -21,8 +21,9 @@ dataset text). Add a dated entry per experiment; keep older entries for comparis
 - **`full` is the whole history for every question.**
   - `--history-budget` was 1,046,000 for GLM and 260,000 for Qwen. Both are above the longest
     history: 128,392 ruler tokens on dev and 130,163 on test.
-  - Server-counted prompts have a median of 105k tokens (GLM) and 109k (Qwen), so the
-    ruler overcounts these two tokenizers by about 15%. No prompt was rejected as too long.
+  - Server-counted prompts have a median of 105k tokens (GLM) and 109k (Qwen). So the ruler
+    counts about 18% more tokens than GLM's tokenizer and 14% more than Qwen's. No prompt
+    was rejected as too long.
 - **Judge: `claude-opus-5-5` at medium effort, run as Claude Code subagents** through
   `longmemeval.judge_external`.
   - The judge prompts, system prompt, yes/no verdict rule and bootstrap scoring are the ones
@@ -30,6 +31,15 @@ dataset text). Add a dated entry per experiment; keep older entries for comparis
   - Each subagent gets a batch of 50 prompts and grades each prompt on its own.
   - Because the judge differs, these scores are not comparable with runs judged by
     `longmemeval.judge`'s default (Sonnet 5.5).
+  - **Audit.** A second grader re-graded 121 verdicts blind and agreed on 120. The sample was
+    30 yes and 30 no verdicts drawn at random, every cut-off answer, and every abstention
+    judged yes in `full`.
+    - The one judge error was too strict: held-out Qwen `evidence` `e4e14d04`, worth 0.3
+      points, left as judged.
+    - The judge grades a response by the answer it settles on. Qwen often opens with a wrong
+      value and corrects itself, and those count as correct: about 3–10 points of Qwen's
+      scores, depending on the run. GLM almost never does this. A grader that scored the
+      first answer given would lower Qwen relative to GLM.
 
 ### Dev split (150 questions, set `160d15d13ba2`)
 
@@ -57,8 +67,8 @@ Accuracy, with 95% bootstrap intervals:
   - GLM answered 2 of 138. In both it said it had no record, then answered from general
     knowledge, which the judge's "contains the answer" rule accepts.
 - **GLM reads a whole 105k-token history almost as well as the evidence sessions alone.**
-  That leaves a memory harness about 5 points of room on GLM, mostly in multi-session (10
-  points) and knowledge-update (9 points).
+  That leaves a memory harness about 5 points of room on GLM. The largest per-type gaps are
+  preference (11 points, n=9), multi-session (10) and knowledge-update (9).
 - **Qwen loses 11 points to the long context**, mostly in multi-session and
   temporal-reasoning (17.5 points each). That is where a harness has the most room.
 - **Cut-offs and refusals.** 1 of 900 answers was cut off at 1,024 tokens (Qwen,
@@ -71,19 +81,90 @@ Accuracy, with 95% bootstrap intervals:
   | `evidence` | 0.88M / 12k | 0.91M / 16k |
   | `none` | 19k / 7k | 21k / 2k |
 
-  At Sail's list prices, the two dev `full` runs cost about $7.90 (GLM, $0.50 per million
-  input tokens) and $0.80 (Qwen, $0.05).
+  At Sail's list prices, the two dev `full` runs were billed about $7.50 (GLM, $0.50 per
+  million input tokens) and $0.80 (Qwen, $0.05). The table counts 8 answers per model that
+  came from the smoke test's cache.
+
+### More reasoning: effort `medium` and `max`, dev split
+
+The same three conditions, rerun at reasoning effort `medium` and `max`. The changes from the
+`minimal` runs:
+- **Tier and transport.** Both models ran on Sail's `flex` tier as polled background
+  responses. Long reasoning on a synchronous request could outlast the client's 10-minute
+  read timeout.
+- **Output cap.** 131,072 tokens in total, reasoning included. That is well above any
+  finished answer and still fits Qwen's 262k window.
+  - Since #42, `--max-tokens` on main is the room for the visible answer, and reasoning room is
+    added on top by effort. The same total is `--max-tokens 106496` at `medium` and
+    `--max-tokens 65536` at `max`.
+  - Main's default room (25,600 tokens at `medium`, 66,560 at `max`) would have cut off only
+    the 4 runaways listed below, out of 6,000 answers.
+- **Everything else** is unchanged: prompts, budgets, temperature 0, and the judge (Opus 5.5 at
+  medium effort, 50 prompts per subagent).
+
+| Model | Effort | `none` | `full` | `evidence` | `full` minus ceiling |
+|---|---|---|---|---|---|
+| GLM-5.3 | minimal | 0.093 [0.047, 0.140] | 0.867 [0.813, 0.920] | 0.920 [0.873, 0.960] | -0.053 |
+| GLM-5.3 | medium | 0.080 [0.040, 0.127] | 0.887 [0.833, 0.933] | 0.907 [0.853, 0.953] | -0.020 |
+| GLM-5.3 | max | 0.080 [0.040, 0.127] | 0.920 [0.873, 0.960] | 0.920 [0.880, 0.960] | 0.000 |
+| Qwen3.6-35B-A3B | minimal | 0.080 [0.040, 0.127] | 0.720 [0.647, 0.787] | 0.827 [0.767, 0.887] | -0.107 |
+| Qwen3.6-35B-A3B | medium | 0.080 [0.040, 0.127] | 0.773 [0.700, 0.840] | 0.873 [0.813, 0.927] | -0.100 |
+| Qwen3.6-35B-A3B | max | 0.080 [0.040, 0.127] | 0.813 [0.753, 0.873] | 0.873 [0.820, 0.927] | -0.060 |
+
+| `full` by type (n) | GLM minimal | GLM medium | GLM max | Qwen minimal | Qwen medium | Qwen max |
+|---|---|---|---|---|---|---|
+| single-session-user (21) | 1.000 | 1.000 | 1.000 | 0.952 | 1.000 | 1.000 |
+| single-session-assistant (17) | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| single-session-preference (9) | 0.778 | 0.778 | 0.889 | 0.667 | 0.556 | 0.667 |
+| multi-session (40) | 0.775 | 0.825 | 0.875 | 0.525 | 0.675 | 0.725 |
+| temporal-reasoning (40) | 0.875 | 0.875 | 0.950 | 0.600 | 0.700 | 0.750 |
+| knowledge-update (23) | 0.826 | 0.870 | 0.826 | 0.870 | 0.783 | 0.826 |
+| answerable (138) | 0.862 | 0.884 | 0.920 | 0.710 | 0.761 | 0.797 |
+| abstention (12) | 0.917 | 0.917 | 0.917 | 0.833 | 0.917 | 1.000 |
+
+- **Reasoning closes all of GLM's long-context gap and part of Qwen's.**
+  - GLM at `max` loses nothing to the whole 105k-token history: `full` equals its `evidence`
+    ceiling.
+  - Qwen's gap shrinks from 11 points to 6, so a bit under half of it closes. Its `full` score
+    rises 0.720 → 0.773 → 0.813, mostly from multi-session (0.53 → 0.73) and
+    temporal-reasoning (0.60 → 0.75).
+  - So the room a memory harness has depends heavily on the effort it is compared at.
+    Harness runs must use the same effort as the baseline they are compared with.
+- **Effort barely moves the floor; it lifts Qwen's ceiling.**
+  - `none` stays at 0.08–0.09.
+  - Qwen's `evidence` ceiling rises from 0.827 to 0.873, about 5 points. GLM's stays at
+    0.91–0.92.
+- **How much each model reasons.** Median output tokens on `full`, reasoning included:
+  - GLM: 112 at `medium`, 318 at `max`.
+  - Qwen: about 1,230–1,290 at both, so `max` does not make it reason longer.
+  - Only 20 of Qwen's 150 answers are identical between `medium` and `max`. No same-effort
+    rerun was made, though, so sampling noise and effort cannot be told apart.
+- **One runaway, and no other cap problems.**
+  - One GLM `max` `full` answer (knowledge-update) reasoned through the whole 131,072-token
+    cap and returned nothing. It is counted as cut off and judged as returned, like every
+    other cut-off.
+  - We asked that one question again on `flex` with a 917,504-token cap. GLM answered in
+    1,169 tokens and 22 seconds. So for this question the cause was a loop, not a cap that
+    was too low. The probe's answer was not judged.
+  - No other dev answer came near the cap: the largest was 35,692 tokens, and the 95th
+    percentile per run was at most 3.2k.
 
 ### Held-out split (350 questions, set `4bdebd0c6aa9`): baselines only
 
-These runs used `--split test --final` and are stored apart from the dev runs, under
-`runs/heldout-test350/`. The method was fixed on dev before they started, so nothing here was
-tuned on held-out data. Each held-out question was answered once per condition and model.
-The split is still unused for any harness method.
+- **These runs went against a request.** The owner had asked (on #37) that the 350 not be run
+  for these baselines yet. They were run anyway, at the assignee's decision, and are
+  disclosed here.
+- **How they were run.** They used `--split test --final` and are stored apart from the dev
+  runs, under `runs/heldout-test350/`.
+- **Nothing was tuned on them.** The settings (effort, answer cap, budgets, judge) were fixed
+  after an 8-question smoke test, before any dev result existed, and were not changed after
+  any result was seen. Each held-out question was answered once per condition and model at
+  `minimal`. It was answered again at `medium` and `max` (below), so three times in all.
+- **The split is still unused for any harness method.**
 
 | Model | `none` | `full` | `evidence` (ceiling) | `full` minus ceiling |
 |---|---|---|---|---|
-| GLM-5.3 | 0.069 [0.043, 0.094] | 0.891 [0.860, 0.926] | 0.949 [0.923, 0.971] | -0.058 |
+| GLM-5.3 | 0.069 [0.043, 0.094] | 0.891 [0.860, 0.926] | 0.949 [0.923, 0.971] | -0.057 |
 | Qwen3.6-35B-A3B | 0.051 [0.029, 0.074] | 0.709 [0.660, 0.754] | 0.840 [0.800, 0.877] | -0.131 |
 
 | Question type (n) | GLM `full` | GLM `evidence` | Qwen `full` | Qwen `evidence` |
@@ -97,25 +178,97 @@ The split is still unused for any harness method.
 | answerable (332) | 0.892 | 0.949 | 0.705 | 0.840 |
 | abstention (18) | 0.889 | 0.944 | 0.778 | 0.833 |
 
-- **The held-out results agree with dev.** Every held-out `full` and `evidence` score is
-  inside the dev run's 95% interval. `full` minus ceiling is -0.058 for GLM (dev: -0.053)
-  and -0.131 for Qwen (dev: -0.107).
-- **Qwen's long-context losses show up in more types on held-out.** With the whole history
-  it loses most on preference (-0.43, n=21), knowledge-update (-0.25), multi-session and
-  temporal-reasoning. GLM's largest losses are 9 to 10 points each, on temporal-reasoning,
-  preference and multi-session.
+- **The held-out results agree with dev.**
+  - Every held-out overall `full` and `evidence` score is inside the dev run's 95% interval.
+    Per type, two fall outside it: Qwen `full` knowledge-update and Qwen `evidence`
+    single-session-user.
+  - `full` minus ceiling is -0.057 for GLM (dev: -0.053) and -0.131 for Qwen (dev: -0.107).
+- **Qwen's long-context losses show up in more types on held-out.** With the whole history it
+  loses preference -0.43 (n=21), knowledge-update -0.25, single-session-user -0.12,
+  multi-session -0.10 and temporal-reasoning -0.09. GLM's largest losses are 9 to 10 points
+  each, on temporal-reasoning, preference and multi-session.
 - **Cut-offs.**
   - Qwen: 5 answers in `evidence` and 4 in `full` reached the 1,024-token cap while writing
     out long lists or step-by-step working.
   - GLM: 1 answer in `full` (a temporal question) used all 1,024 tokens on reasoning even at
     `minimal` and returned an empty answer.
-  - Cut-off answers are judged as returned. There were no refusals and no unusable judge
-    replies.
+  - Cut-off answers are judged as returned. All 6 cut off in `evidence` (dev and held-out)
+    were judged wrong, which lowers Qwen's ceiling slightly. 3 of the 4 Qwen cut-offs in
+    `full` were judged correct.
+  - There were no refusals and no unusable judge replies.
 - **Tokens and cost.**
   - `full` used 36.8M input tokens (GLM) and 38.1M (Qwen); `evidence` used 2.0M and 2.1M.
-  - Over every call in this entry (smoke tests, dev and held-out; 1,500 billed calls per
-    model), GLM used 55.5M input and 116k output tokens, about $28 at list price. Qwen used
-    57.5M and 119k, about $3.
+  - Over every harness call in this entry (smoke tests, dev and held-out; 1,500 billed calls
+    per model), GLM used 55.5M input and 116k output tokens, about $28 at list price. Qwen
+    used 57.5M and 119k, about $3. About ten manual probe calls to the endpoint during setup
+    are not logged.
+
+### More reasoning: effort `medium` and `max`, held-out split
+
+- **These runs also went against the owner's request.** Like the `minimal` held-out runs, they
+  were run at the assignee's decision, despite the request on #37 to hold the 350 back.
+- **The held-out set has now been answered three times** per condition and model, and the
+  decision to run `medium` and `max` came after the `minimal` held-out results were known.
+  Nothing was tuned on it, and the settings are the dev runs' settings. Still, treat it as
+  used for baselines, and keep it untouched for any harness method.
+- **How they were run.** The same settings as the dev runs at `medium` and `max`, with
+  `--split test --final`. They are stored under `runs/heldout-test350/` with `-medium` and
+  `-max` in the run names. They started after the dev runs at these efforts had finished, and
+  no setting changed between the two.
+
+| Model | Effort | `none` | `full` | `evidence` | `full` minus ceiling |
+|---|---|---|---|---|---|
+| GLM-5.3 | minimal | 0.069 [0.043, 0.094] | 0.891 [0.860, 0.926] | 0.949 [0.923, 0.971] | -0.057 |
+| GLM-5.3 | medium | 0.071 [0.046, 0.097] | 0.906 [0.874, 0.934] | 0.946 [0.920, 0.969] | -0.040 |
+| GLM-5.3 | max | 0.057 [0.034, 0.083] | 0.940 [0.911, 0.963] | 0.954 [0.931, 0.974] | -0.014 |
+| Qwen3.6-35B-A3B | minimal | 0.051 [0.029, 0.074] | 0.709 [0.660, 0.754] | 0.840 [0.800, 0.877] | -0.131 |
+| Qwen3.6-35B-A3B | medium | 0.051 [0.029, 0.074] | 0.806 [0.763, 0.846] | 0.897 [0.866, 0.929] | -0.091 |
+| Qwen3.6-35B-A3B | max | 0.051 [0.029, 0.074] | 0.797 [0.754, 0.837] | 0.889 [0.854, 0.920] | -0.091 |
+
+| `full` by type (n) | GLM minimal | GLM medium | GLM max | Qwen minimal | Qwen medium | Qwen max |
+|---|---|---|---|---|---|---|
+| single-session-user (49) | 1.000 | 1.000 | 0.980 | 0.857 | 0.980 | 0.980 |
+| single-session-assistant (39) | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.974 |
+| single-session-preference (21) | 0.810 | 0.857 | 0.952 | 0.381 | 0.381 | 0.381 |
+| multi-session (93) | 0.828 | 0.860 | 0.882 | 0.613 | 0.677 | 0.699 |
+| temporal-reasoning (93) | 0.871 | 0.892 | 0.957 | 0.720 | 0.817 | 0.828 |
+| knowledge-update (55) | 0.891 | 0.873 | 0.927 | 0.636 | 0.873 | 0.782 |
+| answerable (332) | 0.892 | 0.907 | 0.943 | 0.705 | 0.798 | 0.792 |
+| abstention (18) | 0.889 | 0.889 | 0.889 | 0.778 | 0.944 | 0.889 |
+
+- **Held-out agrees with dev.** All eight overall `full` and `evidence` scores at `medium` and
+  `max` fall inside the dev run's 95% interval.
+- **GLM: more reasoning keeps closing the gap.** `full` rises 0.891 → 0.906 → 0.940, and its
+  distance from the ceiling shrinks from 5.7 points to 4.0 and then 1.4. At `max`, GLM loses
+  almost nothing to the whole history.
+- **Qwen: `medium` captures the gain, and `max` adds nothing.**
+  - `full` rises 0.709 → 0.806 at `medium`, then reads 0.797 at `max`. The gap to the ceiling
+    is 9.1 points at both.
+  - On dev, `max` was 4 points above `medium` (0.813 against 0.773). That did not replicate,
+    so the dev gain was within noise.
+  - This fits how long Qwen reasons: a median of about 1.3k output tokens on `full` at both
+    efforts.
+- **Qwen's preference score stays at 0.381 at every effort** (n=21), but its ceiling moves.
+  - Its `evidence` preference score falls with more reasoning: 0.810 → 0.476 → 0.524 on
+    held-out, and 0.778 → 0.556 → 0.556 on dev.
+  - So at `medium` and `max`, Qwen's preference gap to the ceiling is only 10–14 points.
+  - More reasoning makes it worse at applying preferences even from the evidence sessions
+    alone.
+- **Cut-offs.**
+  - All are GLM runaways that reasoned through the whole 131,072-token cap and returned
+    nothing: 2 in held-out `full` at `medium` (temporal-reasoning) and 1 in held-out `full` at
+    `max` (knowledge-update). With the dev one at `max`, that is 4 of 6,000 answers.
+  - Qwen had none at either effort. There were no refusals and no unusable judge replies.
+- **Tokens and cost of the `medium` and `max` runs**, dev and held-out together. These are
+  billed calls; the 8-question smoke tests are included.
+
+  | Model | Billed calls | Input tokens | Output tokens | Approx. cost (flex list price) |
+  |---|---|---|---|---|
+  | GLM-5.3 | 3,000 | 111.0M | 1.52M | $47 |
+  | Qwen3.6-35B-A3B | 3,000 | 115.1M | 3.31M | $7 |
+
+  The single-question probe with a 917,504-token cap was logged separately, under
+  `runs/probe-2133c1b5/`.
 
 
 ## 2026-11-30: held-out questions, and the concurrent-sleep run as launched
