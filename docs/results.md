@@ -4,6 +4,46 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-01: knowledge-graph priors at 400 / 150 on the main set (#10)
+
+Same setting as the 2026-11-28 runs: store 400 / recall 150, main set (fingerprint
+`2082d12d8b8f`, 1,994 decisions, 7 users), Haiku 5.5 decisions at effort `low`, prompt
+`evidence`. One run per condition. `none` was run again beside it (it is also the baseline of
+the RAG entry, #9) so the differences are paired. `kg` counts, with no model call, how often
+each application, title keyword and time-of-day bucket was followed by chatbot use within 5
+minutes, and recalls the present keys that depart most from the user's own rate. Sleep keeps
+the most often observed keys until the store fits.
+
+| Condition | Acc | False alarm | AUROC | Fresh acc | Fresh AUROC | Sleeps over budget | Memories cut | Peak store |
+|---|---|---|---|---|---|---|---|---|
+| `none` (2026-11-28) | 0.602 | 0.375 | 0.618 | 0.614 | 0.481 | n/a | n/a | n/a |
+| `none` (this run) | 0.600 | 0.379 | 0.629 | 0.618 | 0.505 | n/a | n/a | n/a |
+| `kg` | 0.593 | 0.601 | 0.644 | 0.572 | 0.617 | 94 of 96 | 15,153 | 18,874 |
+
+Paired, 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero. Exploratory, not
+corrected:
+
+| Comparison | Decisions | AUROC | Accuracy | False alarm | Said yes |
+|---|---|---|---|---|---|
+| `kg` minus `none` (this run) | all (1,994) | +0.015 [-0.007, +0.041] | -0.008 [-0.031, +0.018] | **+0.222 [+0.190, +0.255]** | **+0.214 [+0.193, +0.236]** |
+| | fresh (733) | **+0.113 [+0.064, +0.165]** | **-0.046 [-0.089, -0.003]** | **+0.175 [+0.123, +0.227]** | **+0.194 [+0.154, +0.232]** |
+| | in-window (1,261) | -0.030 [-0.057, +0.002] | +0.015 [-0.013, +0.046] | **+0.269 [+0.224, +0.313]** | **+0.226 [+0.200, +0.253]** |
+| `kg` minus `rag` | all (1,994) | +0.020 [-0.002, +0.045] | +0.002 [-0.021, +0.027] | **+0.168 [+0.136, +0.204]** | **+0.170 [+0.149, +0.194]** |
+| | fresh (733) | **+0.125 [+0.073, +0.176]** | -0.012 [-0.057, +0.033] | **+0.116 [+0.063, +0.172]** | **+0.146 [+0.104, +0.187]** |
+
+- **KG ranks fresh decisions better than no memory, but not at a higher accuracy:** it says yes
+  far more often (0.694 of decisions against 0.479).
+- **The fresh gain is mostly two users.** Fresh AUROC, `none` to `kg`: p001 0.529 to 0.722, p013
+  0.479 to 0.675; the other five move by -0.054 to +0.085. Without p001 and p013 the gain is
+  +0.054 [-0.009, +0.123] (one-off bootstrap, 478 decisions). Under the 2026-11-27 plan ("a gain
+  carried by one or two is not a result") this is not a result.
+- The recall text of 300 sampled decisions (200 fresh) was unchanged when every event starting at
+  or after the decision was removed from the log, so the gain does not come from later events.
+- Memory reached all but 10 decisions: mean 128 tokens, maximum 146.
+- Not run: the 8,000 / 2,000 reference in the 2026-11-27 plan.
+- Intent scores are not reported: the run had no intent labels.
+- List-price estimate from the cost log: `kg` $0.64 (`none` $0.57, listed under #9).
+
 ## 2026-11-30: No-harness baselines, Kimi-K3.1-Pro and DeepSeek-V4.1-Flash, at three reasoning efforts (#38)
 
 ### Setup
