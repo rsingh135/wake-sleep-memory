@@ -176,7 +176,13 @@ class SelfEditMemory:
         self.items: list[MemoryItem] = []
         self._next_id = 1
         self._changed = False  # any operation applied since the last sleep
-        self._batch_id: str | None = None  # the raw batch being read, if a subclass keeps them
+        self._batch_id: str | None = None  # the batch being read
+        # Provenance, for saying afterwards where a piece of information was lost: when the
+        # observations of each batch started, which batches a note was ever written from, and
+        # what the last recall showed.
+        self.batches: dict[str, tuple[datetime, ...]] = {}
+        self.noted: set[str] = set()
+        self.last_shown: list[MemoryItem] = []
         self._edited: set[str] = set()  # ids added or changed since the last sleep
         # Unusable or cut-off LLM replies, by step, so pilots can report them.
         self.failures: Counter[str] = Counter()
@@ -199,6 +205,15 @@ class SelfEditMemory:
         if not self._buffer:
             return
         batch, self._buffer = self._buffer, []
+        self._batch_id = f"b{len(self.batches) + 1}"
+        self.batches[self._batch_id] = tuple(e.start for e in batch)
+        try:
+            self._read(batch)
+        finally:
+            self._batch_id = None
+
+    def _read(self, batch: list[Observation]) -> None:
+        """Update the notes from one batch of observations."""
         prompt = "\n\n".join(
             [
                 "## Current memory\n" + self._numbered(),
@@ -252,6 +267,7 @@ class SelfEditMemory:
                     days=[f"{at:%Y-%m-%d}"],
                     sources=[self._batch_id] if self._batch_id else [],
                 )
+                self.noted.update(item.sources)
                 self.items.append(item)
                 by_id[item.id] = item
                 self._edited.add(item.id)
@@ -262,6 +278,7 @@ class SelfEditMemory:
                 by_id[item_id].reinforce(at)
                 if self._batch_id and self._batch_id not in by_id[item_id].sources:
                     by_id[item_id].sources.append(self._batch_id)
+                    self.noted.add(self._batch_id)
                 self._edited.add(item_id)
             elif kind == "DELETE" and item_id in by_id:
                 self.items.remove(by_id.pop(item_id))
@@ -347,6 +364,7 @@ class SelfEditMemory:
             days=sorted({d for s in sources for d in s.days}),
             recalls=sum(s.recalls for s in sources),
             last_recalled=max((s.last_recalled for s in sources if s.last_recalled), default=None),
+            sources=list(dict.fromkeys(b for s in sources for b in s.sources)),
         )
 
     @staticmethod
@@ -380,6 +398,7 @@ class SelfEditMemory:
 
     def recall(self, ctx: DecisionContext, budget_tokens: int) -> str:
         if not self.items:
+            self.last_shown = []
             return ""
         query = ctx.query_text
         scores = self._relevance.scores(query, [item.text for item in self.items])
@@ -397,4 +416,5 @@ class SelfEditMemory:
         """Render the recalled items and count the recall on each: a recall is a cache hit."""
         for item in items:
             item.recalled(at)
+        self.last_shown = list(items)
         return "\n".join(item.line for item in items)

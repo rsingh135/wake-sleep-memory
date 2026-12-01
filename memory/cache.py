@@ -207,6 +207,7 @@ class CacheMemory(SelfEditMemory):
         self._archive = archive
         self.archived: list[MemoryItem] = []
         self.raw: dict[str, list[Passage]] = {}
+        self.last_quoted: list[Passage] = []  # raw passages the last recall quoted
 
     # --- wake: every entry point first lands a sleep that has finished by then --------------
 
@@ -221,18 +222,14 @@ class CacheMemory(SelfEditMemory):
             return super().recall(ctx, budget_tokens)
         return self._recall_with_archive(ctx, budget_tokens)
 
-    def _extract(self) -> None:
-        if self._archive and self._buffer:
-            self._batch_id = f"b{len(self.raw) + 1}"
+    def _read(self, batch: list[Observation]) -> None:
+        if self._archive and self._batch_id:
             self.raw[self._batch_id] = [
                 Passage(e.start, k, label_of(e), piece)
-                for e in self._buffer
+                for e in batch
                 for k, piece in enumerate(passages(e.render()))
             ]
-        try:
-            super()._extract()
-        finally:
-            self._batch_id = None
+        super()._read(batch)
 
     def _demote(self, items: Sequence[MemoryItem]) -> None:
         if self._archive:
@@ -244,7 +241,9 @@ class CacheMemory(SelfEditMemory):
         record behind the notes shown, ranked against the same query."""
         query = ctx.query_text
         pool = [*self.items, *self.archived]
+        self.last_quoted = []
         if not pool:
+            self.last_shown = []
             return ""
         scores = self._relevance.scores(query, [item.text for item in pool])
         ranked = [pool[i] for i in sorted(range(len(pool)), key=lambda i: -scores[i])]
@@ -287,6 +286,7 @@ class CacheMemory(SelfEditMemory):
             self.stats["promotions"] += len(promoted)
             self._changed = True
         lines = self._show(shown, ctx.time)
+        self.last_quoted = list(quoted)
         if not quoted:
             return lines
         quoted.sort(key=lambda p: (p.start, p.index))

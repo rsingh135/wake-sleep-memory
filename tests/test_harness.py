@@ -179,6 +179,42 @@ class _FakeOpenAI:
         self.chat = NS(completions=NS(create=create))
 
 
+def test_a_reply_that_copies_the_schema_around_its_answer_is_unwrapped(tmp_path) -> None:
+    from harness.llm import Completion, OpenAICompatLLM, Usage, unwrap_schema_echo
+
+    schema = {
+        "type": "object",
+        "properties": {"operations": {"type": "array"}},
+        "required": ["operations"],
+    }
+    answer = {"operations": [{"op": "ADD", "id": "", "text": "likes tea"}]}
+    echo = json.dumps({"type": "object", "properties": answer, "required": ["operations"]})
+    assert json.loads(unwrap_schema_echo(echo, schema)) == answer
+    # A proper reply and text that is not a JSON object come back as they are.
+    for reply in (json.dumps(answer), "not json", "[1]"):
+        assert unwrap_schema_echo(reply, schema) == reply
+    # The schema alone holds no answer: what comes out is still not one.
+    alone = json.loads(unwrap_schema_echo(json.dumps(schema), schema))
+    assert not isinstance(alone["operations"], list)
+    # An answer that happens to have a "properties" key of its own is not touched.
+    own = json.dumps({"operations": [], "properties": {"operations": [1]}})
+    assert unwrap_schema_echo(own, schema) == own
+
+    cost = CostLog(tmp_path / "cost.jsonl")
+    client = _FakeOpenAI(echo)
+    llm = OpenAICompatLLM(ResponseCache(tmp_path / "c.sqlite"), cost, client, base_url="u")
+    out = llm.complete(model="qwen", system="s", prompt="p", schema=schema)
+    assert json.loads(out.text) == answer
+
+    class _CachedBeforeTheFix:
+        def get(self, key: str) -> Completion:
+            return Completion(text=echo, model="qwen", stop_reason="end_turn", usage=Usage())
+
+    old = OpenAICompatLLM(_CachedBeforeTheFix(), cost, client, base_url="u")  # type: ignore[arg-type]
+    again = old.complete(model="qwen", system="s", prompt="p", schema=schema)
+    assert again.from_cache and json.loads(again.text) == answer and len(client.calls) == 1
+
+
 def test_openai_compat_strips_thinking_extracts_json_and_caches(tmp_path) -> None:
     from harness.llm import OpenAICompatLLM
 

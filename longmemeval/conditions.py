@@ -12,10 +12,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
 
+from pydantic import BaseModel
+
 from harness.llm import LLM
 from longmemeval.loader import Instance, Session
-from memory.base import DecisionContext, MemoryModule, approx_tokens
+from memory.base import DecisionContext, approx_tokens
 from memory.cache import CacheMemory
+from memory.selfedit import SelfEditMemory
 
 SESSIONS_HEADING = "Past conversations (oldest first)"
 NOTES_HEADING = "Your notes from past conversations"
@@ -113,6 +116,80 @@ def turns_of(session: Session) -> list[ChatTurn]:
     ]
 
 
+class MemoryTrace(BaseModel):
+    """How far the evidence for one question got through the memory.
+
+    The dataset marks the turns that carry the evidence. The memory reads turns in batches and
+    records which batches each note was written from, so the trace follows the batches that
+    hold an evidence turn. A note written from such a batch need not hold the evidence itself:
+    the counts are an upper bound on what survived each stage. Only ``quoted_turns`` is exact.
+    The marks are read here for the analysis only; the memory never sees them.
+    """
+
+    evidence_turns: int
+    evidence_batches: int
+    noted: int  # evidence batches a note was ever written from
+    kept: int  # ... that still have a note in the store when the question is asked
+    archived: int  # ... whose notes are all in the archive by then
+    recalled: int  # ... with a note among those shown for the question
+    quoted_turns: int  # evidence turns quoted from the raw record
+    store_notes: int
+    archived_notes: int
+    shown_notes: int
+    failed_writes: int  # note-writing replies that were unusable or cut off
+
+    @property
+    def lost_at(self) -> str:
+        """The first stage that not all of the evidence passed."""
+        if not self.evidence_batches:
+            return NO_EVIDENCE
+        if self.noted < self.evidence_batches:
+            return "never noted"
+        if self.kept + self.archived < self.evidence_batches:
+            return "noted, then dropped"
+        if self.recalled < self.evidence_batches:
+            return "kept, not recalled"
+        return "recalled"
+
+
+NO_EVIDENCE = "no evidence marked"
+STAGES = ("never noted", "noted, then dropped", "kept, not recalled", "recalled", NO_EVIDENCE)
+
+
+def recall_traced(
+    memory: SelfEditMemory, instance: Instance, ctx: DecisionContext, budget_tokens: int
+) -> tuple[str, MemoryTrace]:
+    """Recall for ``instance``'s question, and say how far its evidence got."""
+    # Where the notes are is read before the recall, which promotes archived notes it shows.
+    held, archived = list(memory.items), list(getattr(memory, "archived", []))
+    text = memory.recall(ctx, budget_tokens)
+    evidence = {
+        turn.start
+        for session in instance.sessions
+        for turn, said in zip(turns_of(session), session.turns, strict=True)
+        if said.has_answer
+    }
+    batches = {b for b, starts in memory.batches.items() if evidence.intersection(starts)}
+    store = {b for item in held for b in item.sources}
+    archive = {b for item in archived for b in item.sources}
+    shown = {b for item in memory.last_shown for b in item.sources}
+    quoted = {p.start for p in getattr(memory, "last_quoted", [])}
+    trace = MemoryTrace(
+        evidence_turns=len(evidence),
+        evidence_batches=len(batches),
+        noted=len(batches & memory.noted),
+        kept=len(batches & store),
+        archived=len(batches & archive - store),
+        recalled=len(batches & shown),
+        quoted_turns=len(evidence & quoted),
+        store_notes=len(held),
+        archived_notes=len(archived),
+        shown_notes=len(memory.last_shown),
+        failed_writes=memory.failures["extract"],
+    )
+    return text, trace
+
+
 class MemoryHarness:
     """The wake/sleep memory in place of the history: it reads every session in order,
     sleeping after each conversation, and the answering model sees only what it recalls for
@@ -121,13 +198,13 @@ class MemoryHarness:
     heading = NOTES_HEADING
 
     def __init__(
-        self, name: str, make_memory: Callable[[], MemoryModule], store_budget: int
+        self, name: str, make_memory: Callable[[], SelfEditMemory], store_budget: int
     ) -> None:
         self.name = name
         self._make_memory = make_memory
         self._store_budget = store_budget
 
-    def remember(self, instance: Instance) -> MemoryModule:
+    def remember(self, instance: Instance) -> SelfEditMemory:
         memory = self._make_memory()
         for session in instance.sessions:
             for turn in turns_of(session):
@@ -136,10 +213,14 @@ class MemoryHarness:
         return memory
 
     def history(self, instance: Instance, budget_tokens: int) -> str:
+        return self.recall(instance, budget_tokens)[0]
+
+    def recall(self, instance: Instance, budget_tokens: int) -> tuple[str, MemoryTrace]:
+        """What the memory recalls for the question, and how far the evidence got."""
         ctx = DecisionContext(
             instance.question_id, instance.question_date, recent=[], query=instance.question
         )
-        return self.remember(instance).recall(ctx, budget_tokens)
+        return recall_traced(self.remember(instance), instance, ctx, budget_tokens)
 
 
 class ConditionFactory(Protocol):

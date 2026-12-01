@@ -240,6 +240,28 @@ def extract_json(text: str) -> str:
     return text[start : end + 1] if 0 <= start < end else text
 
 
+def unwrap_schema_echo(text: str, schema: dict[str, Any]) -> str:
+    """The answer of a reply that copied the schema's shape around it.
+
+    Shown a schema in the prompt, small models sometimes reply
+    ``{"type": "object", "properties": {<the answer>}, "required": [...]}``. The object under
+    ``properties`` is returned when it has the schema's required keys and the reply itself
+    has none of them; any other reply comes back unchanged. A reply that only repeats the
+    schema still fails the caller's own parsing, as it should.
+    """
+    required = schema.get("required") or list(schema.get("properties", {}))
+    try:
+        reply = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if not required or not isinstance(reply, dict) or any(key in reply for key in required):
+        return text
+    inner = reply.get("properties")
+    if isinstance(inner, dict) and all(key in inner for key in required):
+        return json.dumps(inner, ensure_ascii=False)
+    return text
+
+
 class OpenAICompatLLM:
     """Any model behind an OpenAI-compatible chat endpoint (open models, hosted or local).
 
@@ -301,7 +323,9 @@ class OpenAICompatLLM:
         # The service tier is left out: it changes the queue, not the model or the request.
         key = request_key({"provider": "openai-compat", "base_url": self._base_url, **params})
         if hit := self._cache.get(key):
-            return hit.model_copy(update={"from_cache": True})
+            # Unwrapped on the way out as well: replies cached before the unwrapping existed.
+            text = unwrap_schema_echo(hit.text, schema) if schema else hit.text
+            return hit.model_copy(update={"from_cache": True, "text": text})
 
         # After the cache key: the room changes only whether a reply is cut off, and cut-off
         # replies are never cached.
@@ -312,7 +336,7 @@ class OpenAICompatLLM:
             raw, stop_reason, usage = self._chat(sent)
         text = _THINK.sub("", raw).strip()
         completion = Completion(
-            text=extract_json(text) if schema else text,
+            text=unwrap_schema_echo(extract_json(text), schema) if schema else text,
             model=model,
             stop_reason=stop_reason,
             usage=usage,

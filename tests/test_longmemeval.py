@@ -576,6 +576,63 @@ def test_memory_harness_writes_notes_at_the_effort_of_the_run() -> None:
     assert set(llm.efforts) == {"low"}
 
 
+def test_memory_trace_follows_the_evidence_through_the_memory() -> None:
+    inst = instance()
+    evidence = sum(t.has_answer for s in inst.sessions for t in s.turns)
+    assert evidence  # the fixture marks at least one evidence turn
+    # Everything kept and shown: the evidence is recalled.
+    _, trace = CONDITIONS["memory-lru"](_NoteTaker(), "m", 10_000).recall(inst, 10_000)
+    assert trace.evidence_turns == evidence and trace.evidence_batches >= 1
+    assert trace.noted == trace.kept == trace.recalled == trace.evidence_batches
+    assert trace.lost_at == "recalled" and trace.quoted_turns == 0
+    # Nothing fits the recall budget: kept, not recalled.
+    _, trace = CONDITIONS["memory-lru"](_NoteTaker(), "m", 10_000).recall(inst, 1)
+    assert trace.lost_at == "kept, not recalled" and trace.shown_notes == 0
+    # A store too small to keep any note, and no archive: noted, then dropped.
+    _, trace = CONDITIONS["memory-lru"](_NoteTaker(), "m", 0).recall(inst, 10_000)
+    assert trace.lost_at == "noted, then dropped" and trace.store_notes == 0
+    # The same with an archive: the note is demoted, and recall still reaches it.
+    _, trace = CONDITIONS["memory-lru-archive"](_NoteTaker(), "m", 0).recall(inst, 10_000)
+    assert trace.archived == trace.evidence_batches and trace.lost_at == "recalled"
+    assert trace.quoted_turns >= 1
+
+    class _Silent(_NoteTaker):
+        def complete(self, *, model: str, **_: object):
+            from harness.llm import Completion, Usage
+
+            return Completion(text='{"operations": []}', model=model, usage=Usage())
+
+    _, trace = CONDITIONS["memory-lru"](_Silent(), "m", 10_000).recall(inst, 10_000)
+    assert trace.lost_at == "never noted"
+
+
+def test_answers_of_a_memory_run_carry_the_trace_and_losses_group_by_stage() -> None:
+    from longmemeval.judge import Judged
+    from longmemeval.losses import format_losses, losses
+
+    inst = instance()
+    cond = CONDITIONS["memory-lru"](_NoteTaker(), "m", 10_000)
+    out = answer(FakeLLM("blue"), inst, cond, model="m", history_budget=10_000)
+    assert out.trace is not None and out.trace.lost_at == "recalled"
+    plain = answer(
+        FakeLLM("blue"), inst, CONDITIONS["full"](None, "m", 0), model="m", history_budget=9
+    )
+    assert plain.trace is None
+    judged = [
+        Judged(
+            question_id=inst.question_id,
+            question_type=inst.question_type,
+            abstention=False,
+            correct=True,
+        )
+    ]
+    rep = losses([out], judged)
+    assert rep.by_stage["recalled"].n == 1 and rep.by_stage["recalled"].correct == 1
+    assert "recalled" in format_losses(rep)
+    with pytest.raises(ValueError):
+        losses([plain], judged)
+
+
 def test_memory_harness_store_budget_evicts() -> None:
     llm = _NoteTaker()
     memory = CONDITIONS["memory-oldest"](llm, "m", 12).remember(instance())
