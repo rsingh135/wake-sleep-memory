@@ -31,9 +31,14 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-opus-5-5": (4.00, 20.00),
-    # Sail Research, Default (ASAP) tier, docs.sailresearch.com/pricing as of 2026-11-30.
+    # Sail Research, docs.sailresearch.com/pricing as of 2026-11-30. One price per model, so
+    # each is the tier its runs here used: Default (ASAP) for Kimi and DeepSeek, and Flex for
+    # Qwen, which Sail serves on no other tier. A run on a cheaper tier is overestimated.
+    # GLM-5.3 is left out because its runs used two tiers (Balanced 0.50 / 2.50, Flex
+    # 0.40 / 1.80); its cost is worked out by hand in docs/results.md.
     "moonshotai/Kimi-K3.1-Pro": (1.50, 10.00),
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": (0.09, 0.30),
+    "Qwen/Qwen3.6-35B-A3B": (0.05, 0.40),
 }
 
 
