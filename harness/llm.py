@@ -7,6 +7,7 @@ covers the full request, so changing a prompt or model invalidates exactly what 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -213,8 +214,9 @@ BACKGROUND_TIERS = frozenset({"flex"})
 # generous guesses, not measured: a reply that still comes back cut off means raise them.
 REASONING_ROOM = {"low": 8192, "medium": 24576, "high": 49152, "max": 65536}
 POLL_SECONDS = 10.0
-# Sail's flex tier may queue a first request for up to an hour; allow twice that.
-BACKGROUND_DEADLINE_SECONDS = 2 * 3600.0
+# Sail's flex tier may queue a first request for up to an hour and then generates 10 to 20
+# tokens a second, so an answer that reasons for tens of thousands of tokens can take hours.
+BACKGROUND_DEADLINE_SECONDS = 6 * 3600.0
 
 
 def extract_json(text: str) -> str:
@@ -246,6 +248,7 @@ class OpenAICompatLLM:
         base_url: str = "",
         service_tier: str | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._client = client
         self._cache = cache
@@ -253,6 +256,7 @@ class OpenAICompatLLM:
         self._base_url = base_url
         self._service_tier = service_tier
         self._sleep = sleep
+        self._clock = clock
 
     def complete(
         self,
@@ -335,20 +339,13 @@ class OpenAICompatLLM:
         response = self._client.responses.create(
             **request, background=True, service_tier=self._service_tier
         )
-        waited = 0.0
-        while response.status in _PENDING:
-            if waited >= BACKGROUND_DEADLINE_SECONDS:
-                raise BackgroundResponseError(
-                    f"response {response.id} still {response.status} after {waited:.0f}s"
-                )
-            self._sleep(POLL_SECONDS)
-            waited += POLL_SECONDS
-            response = self._client.responses.retrieve(response.id)
+        response = self._poll(response)
         if response.status == "completed":
             stop_reason: str | None = "end_turn"
         elif response.status == "incomplete":
             reason = response.incomplete_details.reason if response.incomplete_details else None
-            stop_reason = _INCOMPLETE_REASONS.get(reason, reason)
+            # Never None: a reply that stopped early must not be read as finished.
+            stop_reason = _INCOMPLETE_REASONS.get(reason, reason) if reason else "incomplete"
         else:
             error = response.error
             detail = f"{error.code}: {error.message}" if error else "no error given"
@@ -362,6 +359,25 @@ class OpenAICompatLLM:
                 output_tokens=getattr(u, "output_tokens", 0) or 0,
             ),
         )
+
+    def _poll(self, response: Any) -> Any:
+        """Wait for a background response to leave the queue. If waiting fails or runs past
+        the deadline, the response is cancelled so it does not go on running (and billing)."""
+        start = self._clock()
+        try:
+            while response.status in _PENDING:
+                waited = self._clock() - start
+                if waited >= BACKGROUND_DEADLINE_SECONDS:
+                    raise BackgroundResponseError(
+                        f"response {response.id} still {response.status} after {waited:.0f}s"
+                    )
+                self._sleep(POLL_SECONDS)
+                response = self._client.responses.retrieve(response.id)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self._client.responses.cancel(response.id)
+            raise
+        return response
 
 
 # Credentials for the harness alone. Tools that read ANTHROPIC_API_KEY or OPENAI_API_KEY from

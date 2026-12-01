@@ -234,13 +234,14 @@ def test_openai_compat_sends_effort_and_service_tier(tmp_path) -> None:
 
 class _FakeBackground:
     """Mimics ``client.responses`` for background (flex) requests: queued, then the given
-    sequence of statuses on each ``retrieve``."""
+    sequence of statuses on each ``retrieve``; ``"raise"`` makes that retrieve fail."""
 
     def __init__(self, statuses: list[str], text: str = "391", incomplete: str | None = None):
         from types import SimpleNamespace as NS
 
         self.created: list[dict] = []
         self.retrieved: list[str] = []
+        self.cancelled: list[str] = []
         self._statuses = statuses
 
         def response(status: str) -> object:
@@ -259,9 +260,16 @@ class _FakeBackground:
 
         def retrieve(response_id: str) -> object:
             self.retrieved.append(response_id)
-            return response(self._statuses[len(self.retrieved) - 1])
+            status = self._statuses[len(self.retrieved) - 1]
+            if status == "raise":
+                raise ConnectionError("endpoint went away")
+            return response(status)
 
-        self.responses = NS(create=create, retrieve=retrieve)
+        def cancel(response_id: str) -> object:
+            self.cancelled.append(response_id)
+            return response("cancelled")
+
+        self.responses = NS(create=create, retrieve=retrieve, cancel=cancel)
         self.chat = NS(completions=NS(create=self._no_sync))
 
     @staticmethod
@@ -270,6 +278,7 @@ class _FakeBackground:
 
 
 def _flex_llm(tmp_path, client):
+    """A flex-tier client whose clock advances only while it sleeps between polls."""
     from harness.llm import OpenAICompatLLM
 
     naps: list[float] = []
@@ -280,6 +289,7 @@ def _flex_llm(tmp_path, client):
         base_url="u",
         service_tier="flex",
         sleep=naps.append,
+        clock=lambda: sum(naps),
     )
     return llm, naps
 
@@ -300,38 +310,59 @@ def test_flex_tier_runs_as_a_polled_background_response(tmp_path) -> None:
         "service_tier": "flex",
     }
     assert client.retrieved == ["resp_1", "resp_1"] and len(naps) == 2
-    assert out.text == "391" and out.stop_reason == "end_turn"
+    assert out.text == "391" and out.stop_reason == "end_turn" and not client.cancelled
     assert (out.usage.input_tokens, out.usage.output_tokens) == (35, 4)
     again = llm.complete(model="qwen", system="s", prompt="p", max_tokens=99, effort="minimal")
     assert again.from_cache
+    # Without an effort the background request carries no reasoning settings.
+    plain = _FakeBackground(["completed"])
+    _flex_llm(tmp_path / "plain", plain)[0].complete(model="qwen", system="s", prompt="p")
+    assert "reasoning" not in plain.created[0]
 
 
-def test_flex_cut_off_is_not_cached_and_a_failed_response_raises(tmp_path) -> None:
-    import pytest
-
-    from harness.llm import BackgroundResponseError
-
-    client = _FakeBackground(["incomplete", "incomplete"], incomplete="max_output_tokens")
+@pytest.mark.parametrize(
+    ("reason", "stop_reason"),
+    [("max_output_tokens", "max_tokens"), ("content_filter", "refusal"), (None, "incomplete")],
+)
+def test_flex_cut_off_is_never_read_as_finished_nor_cached(
+    tmp_path, reason: str | None, stop_reason: str
+) -> None:
+    client = _FakeBackground(["incomplete", "incomplete"], incomplete=reason)
     llm, _ = _flex_llm(tmp_path, client)
-    assert llm.complete(model="qwen", system="s", prompt="p").stop_reason == "max_tokens"
+    assert llm.complete(model="qwen", system="s", prompt="p").stop_reason == stop_reason
     llm.complete(model="qwen", system="s", prompt="p")
     assert len(client.created) == 2
 
-    failing, _ = _flex_llm(tmp_path / "f", _FakeBackground(["failed"]))
+
+def test_flex_failed_response_raises(tmp_path) -> None:
+    from harness.llm import BackgroundResponseError
+
+    client = _FakeBackground(["failed"])
+    llm, _ = _flex_llm(tmp_path, client)
     with pytest.raises(BackgroundResponseError, match="failed.*boom"):
-        failing.complete(model="qwen", system="s", prompt="p")
+        llm.complete(model="qwen", system="s", prompt="p")
+    assert client.cancelled == []  # already over on the server
 
 
-def test_flex_gives_up_after_the_deadline(tmp_path) -> None:
-    import pytest
-
+def test_flex_gives_up_after_the_deadline_and_cancels(tmp_path) -> None:
     from harness.llm import BACKGROUND_DEADLINE_SECONDS, POLL_SECONDS, BackgroundResponseError
 
     polls = int(BACKGROUND_DEADLINE_SECONDS / POLL_SECONDS) + 1
-    llm, naps = _flex_llm(tmp_path, _FakeBackground(["queued"] * polls))
+    client = _FakeBackground(["queued"] * polls)
+    llm, naps = _flex_llm(tmp_path, client)
     with pytest.raises(BackgroundResponseError, match="still queued"):
         llm.complete(model="qwen", system="s", prompt="p")
-    assert sum(naps) >= BACKGROUND_DEADLINE_SECONDS
+    print(f"gave up after {sum(naps):.0f}s of polling; cancelled {client.cancelled}")
+    assert sum(naps) == BACKGROUND_DEADLINE_SECONDS
+    assert client.cancelled == ["resp_1"]
+
+
+def test_flex_cancels_the_response_when_polling_fails(tmp_path) -> None:
+    client = _FakeBackground(["in_progress", "raise"])
+    llm, _ = _flex_llm(tmp_path, client)
+    with pytest.raises(ConnectionError):
+        llm.complete(model="qwen", system="s", prompt="p")
+    assert client.cancelled == ["resp_1"]
 
 
 def test_routing_reads_the_service_tier_from_env(tmp_path, monkeypatch) -> None:

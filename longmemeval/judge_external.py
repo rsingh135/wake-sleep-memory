@@ -30,7 +30,7 @@ from longmemeval.judge import (
     summarize,
 )
 from longmemeval.loader import DATA_DIR, FILES, Instance, load, path_of
-from longmemeval.run import read_answers
+from longmemeval.run import Answer, read_answers
 
 JUDGE_DIR = "judge"
 BATCH_GLOB = "batch-*[0-9].jsonl"
@@ -39,17 +39,37 @@ DEFAULT_BATCH_SIZE = 50
 
 
 class VerdictMismatchError(ValueError):
-    """The judge's replies do not cover the run's answers exactly once each."""
+    """The judge's replies do not cover the run's current answers exactly once each."""
+
+
+def _gradable_answers(run_dir: Path, instances: dict[str, Instance]) -> list[Answer]:
+    answers = read_answers(run_dir / "answers.jsonl")
+    unknown = [a.question_id for a in answers if a.question_id not in instances]
+    if unknown:
+        raise VerdictMismatchError(
+            f"{len(unknown)} answers are not questions of this variant: {unknown[:5]}"
+        )
+    ids = [a.question_id for a in answers]
+    if len(set(ids)) != len(ids):
+        raise VerdictMismatchError("a question is answered more than once in answers.jsonl")
+    return answers
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    with path.open(encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
 
 
 def export_batches(
     run_dir: Path, instances: dict[str, Instance], batch_size: int = DEFAULT_BATCH_SIZE
 ) -> list[Path]:
-    """Write the judge prompt for every answer in ``run_dir``, ``batch_size`` per file."""
-    answers = read_answers(run_dir / "answers.jsonl")
+    """Write the judge prompt for every answer in ``run_dir``, ``batch_size`` per file.
+
+    Batches and verdicts of an earlier export are removed: they belong to other prompts."""
+    answers = _gradable_answers(run_dir, instances)
     out = run_dir / JUDGE_DIR
     out.mkdir(parents=True, exist_ok=True)
-    for stale in out.glob(BATCH_GLOB):
+    for stale in [*out.glob(BATCH_GLOB), *out.glob(VERDICT_GLOB)]:
         stale.unlink()
     (out / "SYSTEM.txt").write_text(SYSTEM, encoding="utf-8")
     paths = []
@@ -63,26 +83,41 @@ def export_batches(
     return paths
 
 
-def read_replies(run_dir: Path) -> dict[str, str]:
-    """Every judge reply under ``run_dir/judge``, by question id."""
+def read_replies(
+    run_dir: Path, instances: dict[str, Instance], answers: list[Answer]
+) -> dict[str, str]:
+    """Every judge reply under ``run_dir/judge``, by question id.
+
+    Each verdict file must answer its batch's questions in order, and that batch's prompts
+    must still be the ones the run's current answers produce."""
+    current = {a.question_id: a.hypothesis for a in answers}
     replies: dict[str, str] = {}
     for path in sorted((run_dir / JUDGE_DIR).glob(VERDICT_GLOB)):
-        with path.open(encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                if row["question_id"] in replies:
-                    raise VerdictMismatchError(f"{row['question_id']} judged twice ({path.name})")
-                replies[row["question_id"]] = row["reply"]
+        batch = path.with_name(path.name.replace(".verdicts", ""))
+        if not batch.exists():
+            raise VerdictMismatchError(f"{path.name} has no {batch.name}")
+        prompts = _read_jsonl(batch)
+        rows = _read_jsonl(path)
+        if [r.get("question_id") for r in rows] != [b["question_id"] for b in prompts]:
+            raise VerdictMismatchError(f"{path.name} does not answer the questions of {batch.name}")
+        for b in prompts:
+            qid = b["question_id"]
+            if qid in current and b["prompt"] != judge_prompt(instances[qid], current[qid]):
+                raise VerdictMismatchError(
+                    f"{batch.name} was exported from other answers: re-export and re-judge"
+                )
+        for row in rows:
+            if row["question_id"] in replies:
+                raise VerdictMismatchError(f"{row['question_id']} judged twice ({path.name})")
+            replies[row["question_id"]] = row.get("reply") or ""
     return replies
 
 
 def score_run(run_dir: Path, instances: dict[str, Instance], judge_label: str) -> Report:
     """Score the judge's replies and write ``judged.jsonl`` and ``scores.json``, as
     ``longmemeval.judge`` does."""
-    answers = read_answers(run_dir / "answers.jsonl")
-    replies = read_replies(run_dir)
+    answers = _gradable_answers(run_dir, instances)
+    replies = read_replies(run_dir, instances, answers)
     missing = [a.question_id for a in answers if a.question_id not in replies]
     if missing:
         raise VerdictMismatchError(f"no verdict for {len(missing)} answers: {missing[:5]}")

@@ -20,7 +20,15 @@ from typing import Annotated
 import typer
 from pydantic import BaseModel
 
-from harness.llm import DECISION_MODEL, LLM, Usage, default_llm
+from harness.llm import (
+    DECISION_MODEL,
+    LLM,
+    OPENAI_COMPAT_TIER,
+    Usage,
+    default_llm,
+    env_value,
+    is_claude,
+)
 from longmemeval.conditions import CONDITIONS, SESSIONS_HEADING, Condition
 from longmemeval.loader import (
     DATA_DIR,
@@ -209,6 +217,7 @@ def main(
                 "model": model,
                 "effort": effort,
                 "max_tokens": max_tokens,
+                "service_tier": None if is_claude(model) else env_value(OPENAI_COMPAT_TIER),
                 "split": split_name,
                 "n": len(instances),
                 "questions_fingerprint": fingerprint(instances),
