@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from harness.agent import SYSTEM, VARIANTS, build_prompt, decide, parse_decision
 from harness.llm import AnthropicLLM, CostLog, ResponseCache
 from harness.runner import RunConfig, replay_user, run_condition
@@ -398,3 +400,21 @@ def test_reasoning_gets_room_on_top_of_the_answer_cap_without_changing_the_cache
     finally:
         REASONING_ROOM["medium"] -= 1
     assert again.from_cache
+
+
+def test_decision_model_is_used_recorded_and_priced(two_day_user: Path) -> None:
+    from evaluation.report import summarize
+    from harness.llm import Usage
+
+    log = load_user(two_day_user)
+    samples = build_user_samples(log, SampleConfig())
+    model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+    llm = FakeLLM()
+    records = replay_user(log, samples, NoMemory(), llm, RunConfig(decision_model=model))
+    assert set(llm.models) == {model}
+    assert {r.model for r in records} == {model}
+    billed = [
+        r.model_copy(update={"usage": Usage(input_tokens=1_000_000), "from_cache": False})
+        for r in records
+    ]
+    assert summarize(billed, {}).usd == pytest.approx(0.09 * len(billed))

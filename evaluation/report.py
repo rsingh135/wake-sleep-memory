@@ -28,7 +28,6 @@ from evaluation.metrics import (
     crossfit_threshold_accuracy,
     intent_scores,
 )
-from harness.llm import DECISION_MODEL
 from harness.runner import DecisionRecord, RunConfig, read_records, sleep_times
 from pab.label_intents import IntentLabel, read_labels
 from pab.loader import load_all
@@ -189,7 +188,7 @@ def summarize(
         by_history=by_history(records, history) if history else {},
         by_history_main=by_history(records, history, MAIN_MIN_USER_DAYS) if history else {},
         mean_memory_tokens=sum(r.memory_tokens for r in records) / max(1, len(records)),
-        usd=sum(r.usage.cost_usd(DECISION_MODEL) for r in records if not r.from_cache),
+        usd=sum(r.usage.cost_usd(r.model) for r in records if not r.from_cache),
     )
 
 

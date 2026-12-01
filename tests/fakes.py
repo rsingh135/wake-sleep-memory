@@ -28,6 +28,7 @@ class FakeLLM:
         self.systems: list[str] = []
         self.schemas: list[dict[str, Any] | None] = []
         self.efforts: list[str | None] = []
+        self.models: list[str] = []
 
     def complete(
         self,
@@ -43,6 +44,7 @@ class FakeLLM:
         self.systems.append(system)
         self.schemas.append(schema)
         self.efforts.append(effort)
+        self.models.append(model)
         return Completion(text=self.reply, model=model, usage=Usage(input_tokens=10))
 
 

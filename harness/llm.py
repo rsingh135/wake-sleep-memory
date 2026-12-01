@@ -30,6 +30,9 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-opus-5-5": (4.00, 20.00),
+    # Sail Research, Default (ASAP) tier, docs.sailresearch.com/pricing as of 2026-11-30.
+    "moonshotai/Kimi-K3.1-Pro": (1.50, 10.00),
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": (0.09, 0.30),
 }
 
 

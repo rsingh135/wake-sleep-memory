@@ -18,7 +18,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from harness.agent import Decision, decide
-from harness.llm import LLM, Usage
+from harness.llm import DECISION_MODEL, LLM, Usage
 from memory.base import DecisionContext, MemoryModule
 from pab.loader import Event, UserLog
 from pab.samples import DecisionSample, visible_history
@@ -35,6 +35,7 @@ class RunConfig(BaseModel):
     sleep_interval: timedelta | None = None  # also sleep this often during activity
     recall_budget: int = 2000
     store_budget: int = 8000
+    decision_model: str = DECISION_MODEL
     decision_effort: str = "low"
     prompt_variant: str = "evidence"
 
@@ -49,6 +50,7 @@ class DecisionRecord(BaseModel):
     memory_tokens: int
     usage: Usage
     from_cache: bool
+    model: str = DECISION_MODEL
 
 
 def _sleeps_before(prev: Event | None, nxt: Event, gap: timedelta) -> bool:
@@ -102,7 +104,12 @@ def replay_user(
         )
         memory_text = memory.recall(ctx, cfg.recall_budget)
         result = decide(
-            llm, ctx, memory_text, effort=cfg.decision_effort, variant=cfg.prompt_variant
+            llm,
+            ctx,
+            memory_text,
+            model=cfg.decision_model,
+            effort=cfg.decision_effort,
+            variant=cfg.prompt_variant,
         )
         records.append(
             DecisionRecord(
@@ -115,6 +122,7 @@ def replay_user(
                 memory_tokens=result.prompt_tokens_memory,
                 usage=result.usage,
                 from_cache=result.from_cache,
+                model=cfg.decision_model,
             )
         )
     return records

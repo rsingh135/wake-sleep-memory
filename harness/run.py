@@ -17,7 +17,7 @@ import typer
 
 from evaluation.report import format_report, read_history, read_strata, summarize
 from harness.agent import VARIANTS
-from harness.llm import default_llm
+from harness.llm import DECISION_MODEL, default_llm
 from harness.runner import RunConfig, run_condition, write_records
 from memory.base import MemoryModule
 from memory.registry import CONDITIONS
@@ -39,6 +39,7 @@ def main(
         int, typer.Option(help="Also sleep every N minutes during activity; 0 means never.")
     ] = 0,
     workers: Annotated[int, typer.Option(help="Users replayed in parallel.")] = 8,
+    model: Annotated[str, typer.Option(help="Model that decides.")] = DECISION_MODEL,
     prompt_variant: Annotated[
         str, typer.Option(help=f"Decision prompt: {', '.join(VARIANTS)}.")
     ] = "evidence",
@@ -57,6 +58,7 @@ def main(
     cfg = RunConfig(
         recall_budget=recall_budget,
         store_budget=store_budget,
+        decision_model=model,
         prompt_variant=prompt_variant,
         sleep_interval=timedelta(minutes=sleep_interval) if sleep_interval else None,
     )
