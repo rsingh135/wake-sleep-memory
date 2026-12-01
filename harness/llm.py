@@ -219,6 +219,10 @@ BACKGROUND_TIERS = frozenset({"flex"})
 # generous guesses, not measured: a reply that still comes back cut off means raise them.
 REASONING_ROOM = {"low": 8192, "medium": 24576, "high": 49152, "max": 65536}
 POLL_SECONDS = 10.0
+# How long polling keeps trying while the endpoint cannot be reached (a network drop, a
+# machine that slept) before it gives the response up. The response goes on being served
+# meanwhile, so waiting costs nothing and giving up throws away a paid reply.
+OUTAGE_SECONDS = 30 * 60.0
 # Sail's flex tier may queue a first request for up to an hour and then generates 10 to 20
 # tokens a second, so an answer that reasons for tens of thousands of tokens can take hours.
 BACKGROUND_DEADLINE_SECONDS = 6 * 3600.0
@@ -276,7 +280,10 @@ class OpenAICompatLLM:
         service_tier: str | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        transient: tuple[type[Exception], ...] = (),
     ) -> None:
+        # Errors that mean "could not reach the endpoint just now", which polling waits out.
+        self._transient = transient
         self._client = client
         self._cache = cache
         self._cost = cost_log
@@ -365,10 +372,7 @@ class OpenAICompatLLM:
         }
         if "reasoning_effort" in params:
             request["reasoning"] = {"effort": params["reasoning_effort"]}
-        response = self._client.responses.create(
-            **request, background=True, service_tier=self._service_tier
-        )
-        response = self._poll(response)
+        response = self._poll(self._submit(request))
         if response.status == "completed":
             stop_reason: str | None = "end_turn"
         elif response.status == "incomplete":
@@ -389,10 +393,25 @@ class OpenAICompatLLM:
             ),
         )
 
+    def _submit(self, request: dict[str, Any]) -> Any:
+        """Queue a background response, trying again while the endpoint cannot be reached."""
+        start = self._clock()
+        while True:
+            try:
+                return self._client.responses.create(
+                    **request, background=True, service_tier=self._service_tier
+                )
+            except self._transient:
+                if self._clock() - start >= OUTAGE_SECONDS:
+                    raise
+                self._sleep(POLL_SECONDS)
+
     def _poll(self, response: Any) -> Any:
-        """Wait for a background response to leave the queue. If waiting fails or runs past
+        """Wait for a background response to leave the queue, through stretches where the
+        endpoint cannot be reached. If waiting fails or runs past
         the deadline, the response is cancelled so it does not go on running (and billing)."""
         start = self._clock()
+        unreachable_since: float | None = None
         try:
             while response.status in _PENDING:
                 waited = self._clock() - start
@@ -401,7 +420,16 @@ class OpenAICompatLLM:
                         f"response {response.id} still {response.status} after {waited:.0f}s"
                     )
                 self._sleep(POLL_SECONDS)
-                response = self._client.responses.retrieve(response.id)
+                try:
+                    response = self._client.responses.retrieve(response.id)
+                except self._transient:
+                    now = self._clock()
+                    if unreachable_since is None:
+                        unreachable_since = now
+                    if now - unreachable_since >= OUTAGE_SECONDS:
+                        raise
+                else:
+                    unreachable_since = None
         except BaseException:
             with contextlib.suppress(Exception):
                 self._client.responses.cancel(response.id)
@@ -496,6 +524,11 @@ class RoutingLLM:
                     client,
                     base_url=url,
                     service_tier=env_value(OPENAI_COMPAT_TIER),
+                    transient=(
+                        openai.APIConnectionError,
+                        openai.InternalServerError,
+                        openai.RateLimitError,
+                    ),
                 )
             return self._compat
 
