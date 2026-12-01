@@ -142,19 +142,31 @@ class MemoryHarness:
         return self.remember(instance).recall(ctx, budget_tokens)
 
 
-# (llm, answering model, store budget) -> condition. The no-harness ones use none of them.
-ConditionFactory = Callable[[LLM, str, int], Condition]
+class ConditionFactory(Protocol):
+    """(llm, answering model, store budget, reasoning effort) -> condition. The no-harness
+    ones use none of them."""
+
+    def __call__(
+        self, llm: LLM, model: str, store_budget: int, effort: str | None = None
+    ) -> Condition: ...
 
 
 def _memory(policy: str, *, archive: bool = False) -> ConditionFactory:
     name = f"memory-{policy}" + ("-archive" if archive else "")
 
-    def make(llm: LLM, model: str, store_budget: int) -> Condition:
+    def make(llm: LLM, model: str, store_budget: int, effort: str | None = None) -> Condition:
         return MemoryHarness(
             name,
-            # The model under test also writes the notes: the harness gets no stronger model.
+            # The model under test also writes the notes, at the effort it answers with: the
+            # harness gets no stronger model and no more thinking.
             lambda: CacheMemory(
-                llm, policy=policy, purpose="chat", model=model, batch_size=20, archive=archive
+                llm,
+                policy=policy,
+                purpose="chat",
+                model=model,
+                effort=effort,
+                batch_size=20,
+                archive=archive,
             ),
             store_budget,
         )
@@ -163,9 +175,9 @@ def _memory(policy: str, *, archive: bool = False) -> ConditionFactory:
 
 
 CONDITIONS: dict[str, ConditionFactory] = {
-    "none": lambda llm, model, store_budget: NoHistory(),
-    "full": lambda llm, model, store_budget: FullHistory(),
-    "evidence": lambda llm, model, store_budget: EvidenceOnly(),
+    "none": lambda llm, model, store_budget, effort=None: NoHistory(),
+    "full": lambda llm, model, store_budget, effort=None: FullHistory(),
+    "evidence": lambda llm, model, store_budget, effort=None: EvidenceOnly(),
     # Our memory harness: notes written during the conversations, evicted to a store budget.
     "memory-lru": _memory("lru"),
     "memory-oldest": _memory("oldest"),

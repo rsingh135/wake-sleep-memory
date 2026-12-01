@@ -556,6 +556,26 @@ def test_memory_harness_reads_sessions_in_order_and_recalls_for_the_question() -
     assert CONDITIONS["memory-lru"](_NoteTaker(), "m", 10_000).history(inst, 1) == ""
 
 
+class _EffortNoteTaker(_NoteTaker):
+    def __init__(self) -> None:
+        super().__init__()
+        self.efforts: list[object] = []
+
+    def complete(self, *, effort: str | None = None, **kwargs: object):
+        self.efforts.append(effort)
+        return super().complete(**kwargs)
+
+
+def test_memory_harness_writes_notes_at_the_effort_of_the_run() -> None:
+    llm = _EffortNoteTaker()
+    CONDITIONS["memory-lru"](llm, "m", 10_000, "minimal").history(instance(), 10_000)
+    assert llm.efforts and set(llm.efforts) == {"minimal"}
+    # No effort given: note-writing keeps its own cheap default.
+    llm = _EffortNoteTaker()
+    CONDITIONS["memory-lru"](llm, "m", 10_000).history(instance(), 10_000)
+    assert set(llm.efforts) == {"low"}
+
+
 def test_memory_harness_store_budget_evicts() -> None:
     llm = _NoteTaker()
     memory = CONDITIONS["memory-oldest"](llm, "m", 12).remember(instance())

@@ -236,7 +236,8 @@ def main(
         str | None,
         typer.Option(
             help="Reasoning effort of the answering model (e.g. minimal, low, medium); "
-            "the server's default when left out."
+            "the server's default when left out. memory-* conditions write and rewrite "
+            "their notes at the same effort."
         ),
     ] = None,
     max_tokens: Annotated[
@@ -278,7 +279,7 @@ def main(
         answers = run(
             llm,
             instances,
-            CONDITIONS[condition](llm, model, store_budget),
+            CONDITIONS[condition](llm, model, store_budget, effort),
             model=model,
             history_budget=history_budget,
             workers=workers,

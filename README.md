@@ -133,7 +133,7 @@ uv run python -m longmemeval.judge runs/lme-full --variant s
   turn by turn, sleep after each conversation, and show the answering model only the notes
   recalled for the question. `--history-budget` is then the recall budget and
   `--store-budget` what the store is cut to at sleep. The model under test also writes the
-  notes. Each question builds its own memory, so a run makes about one extra call per
+  notes, at the run's `--effort`. Each question builds its own memory, so a run makes about one extra call per
   session (roughly 50 per question on `s`).
 
   ```bash
