@@ -222,6 +222,13 @@ POLL_SECONDS = 10.0
 # Sail's flex tier may queue a first request for up to an hour and then generates 10 to 20
 # tokens a second, so an answer that reasons for tens of thousands of tokens can take hours.
 BACKGROUND_DEADLINE_SECONDS = 6 * 3600.0
+# A poll that still fails after the SDK's own retries is tried again, waiting twice as long
+# each time up to the cap, this many times in a row before the response is given up: an
+# outage of about ten minutes should not throw away an hour in the flex queue.
+POLL_FAILURES_TOLERATED = 5
+POLL_BACKOFF_MAX_SECONDS = 300.0
+# HTTP statuses a later poll may not get again (with 5xx): the ones the OpenAI SDK retries.
+_RETRYABLE_STATUSES = frozenset({408, 409, 429})
 
 
 def extract_json(text: str) -> str:
@@ -390,23 +397,53 @@ class OpenAICompatLLM:
         )
 
     def _poll(self, response: Any) -> Any:
-        """Wait for a background response to leave the queue. If waiting fails or runs past
-        the deadline, the response is cancelled so it does not go on running (and billing)."""
+        """Wait for a background response to leave the queue.
+
+        A poll that fails in a way a later poll may not (see :func:`_poll_may_recover`) is
+        repeated with backoff, up to :data:`POLL_FAILURES_TOLERATED` times in a row. If
+        waiting fails for good or runs past the deadline, the response is cancelled so it
+        does not go on running (and billing)."""
+        # Kept apart: a malformed poll reply must not stop the response being cancelled.
+        response_id = response.id
         start = self._clock()
+        failures = 0  # in a row
         try:
             while response.status in _PENDING:
                 waited = self._clock() - start
                 if waited >= BACKGROUND_DEADLINE_SECONDS:
                     raise BackgroundResponseError(
-                        f"response {response.id} still {response.status} after {waited:.0f}s"
+                        f"response {response_id} still {response.status} after {waited:.0f}s"
                     )
-                self._sleep(POLL_SECONDS)
-                response = self._client.responses.retrieve(response.id)
+                self._sleep(min(POLL_SECONDS * 2**failures, POLL_BACKOFF_MAX_SECONDS))
+                try:
+                    response = self._client.responses.retrieve(response_id)
+                except Exception as error:
+                    if not _poll_may_recover(error):
+                        raise
+                    if failures == POLL_FAILURES_TOLERATED:
+                        raise BackgroundResponseError(
+                            f"response {response_id}: {failures + 1} failed polls in a row"
+                        ) from error
+                    failures += 1
+                else:
+                    failures = 0
         except BaseException:
             with contextlib.suppress(Exception):
-                self._client.responses.cancel(response.id)
+                self._client.responses.cancel(response_id)
             raise
         return response
+
+
+def _poll_may_recover(error: Exception) -> bool:
+    """Whether a failed poll is worth repeating: a dropped connection, a timeout, rate
+    limiting or a server error. A bad key or an unknown response id stays wrong."""
+    import openai
+
+    if isinstance(error, openai.APIConnectionError):  # timeouts included
+        return True
+    return isinstance(error, openai.APIStatusError) and (
+        error.status_code in _RETRYABLE_STATUSES or error.status_code >= 500
+    )
 
 
 # Credentials for the harness alone. Tools that read ANTHROPIC_API_KEY or OPENAI_API_KEY from
