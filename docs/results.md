@@ -4,6 +4,45 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-01: RAG baseline at 400 / 150 on the main set (#9)
+
+Same setting as the 2026-11-28 runs: store 400 / recall 150, main set (fingerprint
+`2082d12d8b8f`, 1,994 decisions, 7 users), Haiku 5.5 decisions at effort `low`, prompt
+`evidence`. One run per condition. `none` was run again beside it so the differences are
+paired. `rag` stores each observed event as its rendered line and recalls the five most
+similar to the recent window that fit the budget; sleep drops the oldest lines until the store
+fits, with no model call. Embeddings: `paraphrase-multilingual-MiniLM-L12-v2` (revision
+`e8f8c211226b`). Recall text was identical on all 1,994 decisions with 1 and 8 workers.
+
+| Condition | Acc | False alarm | AUROC | Fresh acc | Fresh AUROC | Sleeps over budget | Memories cut | Peak store |
+|---|---|---|---|---|---|---|---|---|
+| `none` (2026-11-28) | 0.602 | 0.375 | 0.618 | 0.614 | 0.481 | n/a | n/a | n/a |
+| `none` (this run) | 0.600 | 0.379 | 0.629 | 0.618 | 0.505 | n/a | n/a | n/a |
+| `rag` | 0.591 | 0.433 | 0.624 | 0.584 | 0.492 | 94 of 96 | 21,880 | 47,358 |
+
+Paired, `rag` minus `none` (this run), 95% bootstrap CIs (`evaluation.compare`); bold = CI
+excludes zero. Exploratory, not corrected:
+
+| Decisions | AUROC | Accuracy | False alarm | Said yes |
+|---|---|---|---|---|
+| all (1,994) | -0.005 [-0.017, +0.007] | -0.010 [-0.025, +0.006] | **+0.054 [+0.032, +0.078]** | **+0.045 [+0.028, +0.061]** |
+| fresh (733) | -0.012 [-0.037, +0.012] | **-0.034 [-0.059, -0.011]** | **+0.060 [+0.027, +0.093]** | **+0.048 [+0.025, +0.072]** |
+| in-window (1,261) | -0.002 [-0.020, +0.018] | +0.005 [-0.015, +0.027] | **+0.048 [+0.017, +0.082]** | **+0.043 [+0.022, +0.064]** |
+
+- **RAG does not improve ranking anywhere, and it says yes more often.** On fresh decisions it
+  is less accurate than no memory.
+- **Run-to-run noise.** The two `none` runs differ by 0.011 AUROC and 0.024 fresh AUROC. Differences
+  between runs of that size are not results.
+- Memory reached all but 3 decisions: mean 136 tokens, maximum 148, 4.3 lines of the 5 allowed.
+  The store was over budget before 94 of 96 sleeps, so 400 limits what survives a sleep, not what
+  is available within a day.
+- 72 of 5,864 chat events are longer than 150 tokens and can never be recalled (skipped, not cut
+  short). The issue says "no sleep"; the store budget applies to every condition (README), so this
+  run drops the oldest lines instead.
+- Not run: the 8,000 / 2,000 reference in the 2026-11-27 plan, and `recency` at this budget.
+- Intent scores are not reported: the run had no intent labels.
+- List-price estimate from the cost log: `none` $0.57, `rag` $0.63.
+
 ## 2026-11-30: No-harness baselines, Kimi-K3.1-Pro and DeepSeek-V4.1-Flash, at three reasoning efforts (#38)
 
 ### Setup
