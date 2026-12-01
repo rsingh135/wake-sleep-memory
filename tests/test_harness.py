@@ -234,9 +234,15 @@ def test_openai_compat_sends_effort_and_service_tier(tmp_path) -> None:
 
 class _FakeBackground:
     """Mimics ``client.responses`` for background (flex) requests: queued, then the given
-    sequence of statuses on each ``retrieve``; ``"raise"`` makes that retrieve fail."""
+    sequence of statuses on each ``retrieve``; an exception in the sequence is raised by that
+    retrieve instead."""
 
-    def __init__(self, statuses: list[str], text: str = "391", incomplete: str | None = None):
+    def __init__(
+        self,
+        statuses: list[str | BaseException],
+        text: str = "391",
+        incomplete: str | None = None,
+    ):
         from types import SimpleNamespace as NS
 
         self.created: list[dict] = []
@@ -261,8 +267,8 @@ class _FakeBackground:
         def retrieve(response_id: str) -> object:
             self.retrieved.append(response_id)
             status = self._statuses[len(self.retrieved) - 1]
-            if status == "raise":
-                raise ConnectionError("endpoint went away")
+            if isinstance(status, BaseException):
+                raise status
             return response(status)
 
         def cancel(response_id: str) -> object:
@@ -357,10 +363,95 @@ def test_flex_gives_up_after_the_deadline_and_cancels(tmp_path) -> None:
     assert client.cancelled == ["resp_1"]
 
 
-def test_flex_cancels_the_response_when_polling_fails(tmp_path) -> None:
-    client = _FakeBackground(["in_progress", "raise"])
+def _outage() -> Exception:
+    """What the OpenAI SDK raises once its own retries of a dropped connection run out."""
+    import httpx2
+    import openai
+
+    return openai.APIConnectionError(request=httpx2.Request("GET", "https://endpoint.test/r"))
+
+
+def _http_error(status: int) -> Exception:
+    """What the OpenAI SDK raises for an HTTP error status (after retrying 429 and 5xx)."""
+    import httpx2
+    import openai
+
+    request = httpx2.Request("GET", "https://endpoint.test/r")
+    error_class = {
+        401: openai.AuthenticationError,
+        404: openai.NotFoundError,
+        429: openai.RateLimitError,
+        503: openai.InternalServerError,
+    }[status]
+    return error_class("boom", response=httpx2.Response(status, request=request), body=None)
+
+
+def test_flex_rides_out_a_few_failed_polls_with_backoff(tmp_path) -> None:
+    from harness.llm import POLL_BACKOFF_MAX_SECONDS, POLL_FAILURES_TOLERATED, POLL_SECONDS
+
+    failures = [_outage(), _http_error(503), _http_error(429)]
+    failures += [_outage()] * (POLL_FAILURES_TOLERATED - len(failures))
+    client = _FakeBackground(["in_progress", *failures, "completed"])
+    llm, naps = _flex_llm(tmp_path, client)
+    out = llm.complete(model="qwen", system="s", prompt="p")
+    print(f"{len(failures)} failed polls in a row, then done; naps between polls: {naps}")
+    assert out.text == "391" and out.stop_reason == "end_turn" and not client.cancelled
+    # One plain wait, one after the good poll, then each failure doubles the wait, up to a cap.
+    backoff = [min(POLL_SECONDS * 2**k, POLL_BACKOFF_MAX_SECONDS) for k in range(1, 6)]
+    assert naps == [POLL_SECONDS, POLL_SECONDS, *backoff[: len(failures)]]
+    assert naps[-1] == POLL_BACKOFF_MAX_SECONDS  # the cap is reached within the tolerance
+
+
+def test_flex_counts_only_failed_polls_in_a_row(tmp_path) -> None:
+    from harness.llm import POLL_FAILURES_TOLERATED, POLL_SECONDS
+
+    burst = [_outage()] * POLL_FAILURES_TOLERATED
+    client = _FakeBackground([*burst, "in_progress", *burst, "completed"])
+    llm, naps = _flex_llm(tmp_path, client)
+    out = llm.complete(model="qwen", system="s", prompt="p")
+    print(f"two bursts of {len(burst)} failures around one good poll; naps: {naps}")
+    assert out.stop_reason == "end_turn" and not client.cancelled
+    assert naps[len(burst) + 1] == POLL_SECONDS  # a good poll resets the backoff
+
+
+def test_flex_gives_up_and_cancels_after_too_many_failed_polls(tmp_path) -> None:
+    from harness.llm import POLL_FAILURES_TOLERATED, BackgroundResponseError
+
+    client = _FakeBackground(["in_progress"] + [_outage()] * (POLL_FAILURES_TOLERATED + 1))
+    llm, naps = _flex_llm(tmp_path, client)
+    with pytest.raises(BackgroundResponseError, match="failed polls in a row") as raised:
+        llm.complete(model="qwen", system="s", prompt="p")
+    print(f"gave up: {raised.value}; caused by {raised.value.__cause__!r}; naps {naps}")
+    assert isinstance(raised.value.__cause__, type(_outage()))
+    assert len(client.retrieved) == POLL_FAILURES_TOLERATED + 2
+    assert client.cancelled == ["resp_1"]
+
+
+@pytest.mark.parametrize("status", [401, 404])
+def test_flex_cancels_at_once_when_a_poll_fails_for_good(tmp_path, status: int) -> None:
+    """An error that waiting cannot fix (bad key, unknown response) is not retried."""
+    client = _FakeBackground(["in_progress", _http_error(status)])
     llm, _ = _flex_llm(tmp_path, client)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(type(_http_error(status))):
+        llm.complete(model="qwen", system="s", prompt="p")
+    assert len(client.retrieved) == 2 and client.cancelled == ["resp_1"]
+
+
+def test_flex_cancels_even_when_a_poll_reply_is_malformed(tmp_path) -> None:
+    """A proxy page served with status 200 comes back from the SDK as a plain string."""
+    client = _FakeBackground(["in_progress"])
+    retrieve = client.responses.retrieve
+    client.responses.retrieve = lambda response_id: (retrieve(response_id), "<html>")[1]
+    llm, _ = _flex_llm(tmp_path, client)
+    with pytest.raises(AttributeError):
+        llm.complete(model="qwen", system="s", prompt="p")
+    assert client.cancelled == ["resp_1"]
+
+
+def test_flex_cancels_the_response_when_polling_is_interrupted(tmp_path) -> None:
+    client = _FakeBackground(["in_progress", KeyboardInterrupt()])
+    llm, _ = _flex_llm(tmp_path, client)
+    with pytest.raises(KeyboardInterrupt):
         llm.complete(model="qwen", system="s", prompt="p")
     assert client.cancelled == ["resp_1"]
 

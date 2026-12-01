@@ -133,6 +133,140 @@ def test_answer_and_run_pass_the_reasoning_effort_to_the_model() -> None:
     assert llm.efforts == ["minimal", "low", None]
 
 
+def _tagged(qids: str | list[str]) -> list[Instance]:
+    """Instances whose question names their id, so a fake model can tell them apart."""
+    return [
+        instance(qid=q).model_copy(update={"question": f"What colour is my bike? [{q}]"})
+        for q in qids
+    ]
+
+
+class _FlakyLLM(FakeLLM):
+    """Answers "blue", except for the questions in ``fail`` (from :func:`_tagged`), which
+    raise. Each call first notes how many answers ``watch`` holds at that moment."""
+
+    def __init__(self, watch: Path, fail: dict[str, BaseException] | None = None) -> None:
+        super().__init__("blue")
+        self.watch = watch
+        self.fail = fail or {}
+        self.on_disk: list[int] = []
+
+    def complete(self, *, prompt: str, **kwargs: object):  # type: ignore[override]
+        self.on_disk.append(len(read_answers(self.watch)) if self.watch.exists() else 0)
+        for qid, error in self.fail.items():
+            if f"[{qid}]" in prompt:
+                raise error
+        return super().complete(prompt=prompt, **kwargs)  # type: ignore[arg-type]
+
+
+def _ids(path: Path) -> list[str]:
+    return [a.question_id for a in read_answers(path)]
+
+
+def test_run_writes_each_answer_as_soon_as_it_is_ready(tmp_path: Path) -> None:
+    from longmemeval.run import partial_path
+
+    out = tmp_path / "run" / "answers.jsonl"
+    llm = _FlakyLLM(partial_path(out))
+    qids = ["a", "b", "c", "d"]
+    answers = run(
+        llm,
+        _tagged(qids),
+        CONDITIONS["none"](None, "m", 0),
+        model="m",
+        history_budget=1,
+        workers=1,
+        out=out,
+    )
+    print("answers in the partial file as each call started:", llm.on_disk)
+    assert llm.on_disk == [0, 1, 2, 3]
+    assert _ids(out) == qids and read_answers(out) == answers
+    assert not partial_path(out).exists()  # done: only the complete file is left
+    assert sorted(p.name for p in out.parent.iterdir()) == ["answers.jsonl"]
+
+
+def test_run_keeps_going_past_a_failed_question_and_saves_the_rest(tmp_path: Path) -> None:
+    from longmemeval.run import IncompleteRunError, partial_path
+
+    out = tmp_path / "answers.jsonl"
+    down = ConnectionError("endpoint went away")
+    llm = _FlakyLLM(partial_path(out), fail={"b": down, "d": down})
+    with pytest.raises(IncompleteRunError, match="2 of 5 questions failed") as raised:
+        run(
+            llm,
+            _tagged("abcde"),
+            CONDITIONS["none"](None, "m", 0),
+            model="m",
+            history_budget=1,
+            workers=3,
+            out=out,
+        )
+    error = raised.value
+    saved = _ids(partial_path(out))
+    print(f"{error}; partial file holds {saved}; cause {error.__cause__!r}")
+    assert sorted(error.failures) == ["b", "d"] and error.answered == 3
+    assert error.__cause__ is down
+    assert saved == ["a", "c", "e"]  # question order, whatever order they finished in
+    assert not out.exists()  # never a file a judge would take for a whole run
+
+
+def test_run_interrupted_keeps_the_answers_already_written(tmp_path: Path) -> None:
+    """An interrupt raised by a question (as a real Ctrl-C would be in a one-thread run)."""
+    from longmemeval.run import partial_path
+
+    out = tmp_path / "answers.jsonl"
+    llm = _FlakyLLM(partial_path(out), fail={"c": KeyboardInterrupt()})
+    with pytest.raises(KeyboardInterrupt):
+        run(
+            llm,
+            _tagged("abcdef"),
+            CONDITIONS["none"](None, "m", 0),
+            model="m",
+            history_budget=1,
+            workers=1,
+            out=out,
+        )
+    saved = _ids(partial_path(out))
+    print(f"interrupted at c, 3rd of 6; {len(llm.on_disk)} calls made; saved {saved}")
+    # One worker: a and b were saved before c started. At most the question the worker took
+    # up while c's interrupt reached the main thread also ran; the rest were dropped.
+    assert saved[:2] == ["a", "b"] and "c" not in saved
+    assert len(llm.on_disk) <= 4
+    assert not out.exists()
+
+
+def test_main_failed_rerun_leaves_the_complete_run_and_names_failures(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    import longmemeval.run as run_mod
+    from longmemeval.run import IncompleteRunError, partial_path
+
+    data = tmp_path / "data"
+    data.mkdir()
+    rows = [{**raw(q), "question": f"What colour is my bike? [{q}]"} for q in "ab"]
+    (data / "longmemeval_s_cleaned.json").write_text(json.dumps(rows))
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "runs" / "r" / "answers.jsonl"
+    args = dict(name="r", workers=1, data_dir=data, history_budget=10)
+
+    monkeypatch.setattr(run_mod, "default_llm", lambda: FakeLLM("blue"))
+    run_mod.main(model="glm", effort="minimal", **args)
+    complete = out.read_text()
+    config = (out.parent / "config.json").read_text()
+
+    flaky = _FlakyLLM(partial_path(out), fail={"b": ConnectionError("endpoint went away")})
+    monkeypatch.setattr(run_mod, "default_llm", lambda: flaky)
+    capsys.readouterr()
+    with pytest.raises(IncompleteRunError):
+        run_mod.main(model="glm", effort="max", **args)
+    err = capsys.readouterr().err
+    print("stderr of the failed rerun:", err)
+    assert out.read_text() == complete and (out.parent / "config.json").read_text() == config
+    assert _ids(partial_path(out)) == ["a"]
+    assert "1 finished answers are in" in err and "answers.partial.jsonl" in err
+    assert "Failed: b. Rerun the same command" in err
+
+
 def _write_run(run_dir: Path, qids: list[str], hypothesis: str = "blue") -> dict[str, Instance]:
     instances = {q: instance(qid=q) for q in qids}
     answers = run(

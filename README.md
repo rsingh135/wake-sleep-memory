@@ -177,6 +177,16 @@ prompt as too long, lower it and note the value used. Responses are cached in
 - **Service tier.** `HARNESS_OPENAI_SERVICE_TIER` (in `.env` or the environment) picks the
   endpoint's queue, e.g. `balanced`. `flex` is served only as background responses, so the
   harness submits each request and polls it until done: give such runs more `--workers`.
+  A few failed polls in a row (outage, rate limit, server error) are ridden out with backoff
+  before the response is cancelled.
+- **Long runs.** `longmemeval.run` appends each answer to `answers.partial.jsonl` as soon
+  as it is ready, and writes `answers.jsonl` and `config.json` only once every question is
+  answered, so a judge never grades an incomplete run. A question that raises does not stop
+  the others: the run ends by naming the failed questions, and rerunning the same command
+  answers them. Answers that finished normally come back from the response cache; cut-off
+  ones are asked again.
+- **Ctrl-C** stops questions not yet started, but the ones in flight run to the end first
+  (on `flex`, possibly a long wait). Their answers still reach the response cache.
 - **A judge outside the harness** (for example Claude Code subagents):
   `uv run python -m longmemeval.judge_external export RUN_DIR` writes the judge prompts in
   batches. The judge answers each prompt in a `batch-NNN.verdicts.jsonl`, and
