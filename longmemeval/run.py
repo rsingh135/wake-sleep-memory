@@ -29,7 +29,13 @@ from harness.llm import (
     env_value,
     is_claude,
 )
-from longmemeval.conditions import CONDITIONS, SESSIONS_HEADING, Condition
+from longmemeval.conditions import (
+    CONDITIONS,
+    SESSIONS_HEADING,
+    Condition,
+    MemoryHarness,
+    MemoryTrace,
+)
 from longmemeval.loader import (
     DATA_DIR,
     FILES,
@@ -61,6 +67,7 @@ class Answer(BaseModel):
     usage: Usage
     stop_reason: str | None = None
     from_cache: bool = False
+    trace: MemoryTrace | None = None  # memory-* conditions: how far the evidence got
 
 
 def build_prompt(instance: Instance, history: str, heading: str = SESSIONS_HEADING) -> str:
@@ -83,7 +90,11 @@ def answer(
     max_tokens: int = 1024,
     effort: str | None = None,
 ) -> Answer:
-    history = condition.history(instance, history_budget)
+    trace = None
+    if isinstance(condition, MemoryHarness):
+        history, trace = condition.recall(instance, history_budget)
+    else:
+        history = condition.history(instance, history_budget)
     completion = llm.complete(
         model=model,
         system=SYSTEM,
@@ -102,6 +113,7 @@ def answer(
         usage=completion.usage,
         stop_reason=completion.stop_reason,
         from_cache=completion.from_cache,
+        trace=trace,
     )
 
 
