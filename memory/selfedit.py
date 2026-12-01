@@ -155,6 +155,7 @@ class SelfEditMemory:
         purpose: str = "habit",
         name: str | None = None,
         model: str | None = None,
+        effort: str | None = None,
     ) -> None:
         self._llm = llm
         if name:
@@ -162,6 +163,11 @@ class SelfEditMemory:
         self._purpose = PURPOSES[purpose]
         self._unit = _UNIT.get(purpose, "habit")
         self._extract_model = model or EXTRACT_MODEL
+        # One reasoning effort for both memory calls, for runs that fix the effort of every
+        # call the model under test makes. Left out, note-writing is cheap and the rewrite
+        # thinks harder.
+        self._extract_effort = effort or "low"
+        self._sleep_effort = effort or "medium"
         self._relevance = relevance or LexicalRelevance()
         self._batch_size = batch_size
         self._context_events = context_events
@@ -212,7 +218,7 @@ class SelfEditMemory:
             prompt=prompt,
             schema=EXTRACT_SCHEMA,
             max_tokens=2048,
-            effort="low",
+            effort=self._extract_effort,
             tag="selfedit_extract",
         )
         if not (_finished(completion) and self._apply(completion.text, at=batch[-1].start)):
@@ -297,7 +303,7 @@ class SelfEditMemory:
             ),
             schema=SLEEP_SCHEMA,
             max_tokens=2 * budget_tokens + 2048,  # room for JSON and CJK-heavy text
-            effort="medium",
+            effort=self._sleep_effort,
             tag="selfedit_sleep",
         )
         rewritten = self._parse_sleep(completion.text) if _finished(completion) else None
