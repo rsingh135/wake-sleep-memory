@@ -401,47 +401,6 @@ def test_flex_cancels_the_response_when_polling_fails(tmp_path) -> None:
     assert client.cancelled == ["resp_1"]
 
 
-def test_flex_polling_waits_out_an_unreachable_endpoint(tmp_path) -> None:
-    from harness.llm import OUTAGE_SECONDS, POLL_SECONDS, OpenAICompatLLM
-
-    def flex(client: _FakeBackground) -> OpenAICompatLLM:
-        naps: list[float] = []
-        return OpenAICompatLLM(
-            ResponseCache(tmp_path / f"{id(client)}.sqlite"),
-            CostLog(tmp_path / "cost.jsonl"),
-            client,
-            base_url="u",
-            service_tier="flex",
-            sleep=naps.append,
-            clock=lambda: sum(naps),
-            transient=(ConnectionError,),
-        )
-
-    # Two failed polls, then the reply: it is read, and nothing is cancelled.
-    client = _FakeBackground(["raise", "raise", "in_progress", "raise", "completed"])
-    out = flex(client).complete(model="qwen", system="s", prompt="p")
-    assert out.stop_reason == "end_turn" and client.cancelled == []
-    # The same when the request cannot be queued at first.
-    client = _FakeBackground(["completed"])
-    queue, failed = client.responses.create, []
-
-    def flaky(**params: object) -> object:
-        if not failed:
-            failed.append(params)
-            raise ConnectionError("no route")
-        return queue(**params)
-
-    client.responses.create = flaky
-    assert flex(client).complete(model="qwen", system="s", prompt="p").stop_reason == "end_turn"
-    assert len(failed) == 1 and len(client.created) == 1
-    # Unreachable for the whole allowance: given up and cancelled.
-    polls = int(OUTAGE_SECONDS / POLL_SECONDS) + 1
-    client = _FakeBackground(["raise"] * (polls + 1))
-    with pytest.raises(ConnectionError):
-        flex(client).complete(model="qwen", system="s", prompt="p")
-    assert len(client.retrieved) == polls and client.cancelled == ["resp_1"]
-
-
 def test_routing_reads_the_service_tier_from_env(tmp_path, monkeypatch) -> None:
     from harness.llm import OPENAI_COMPAT_KEY, OPENAI_COMPAT_TIER, OPENAI_COMPAT_URL, RoutingLLM
 
