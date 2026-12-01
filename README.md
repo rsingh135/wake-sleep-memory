@@ -140,6 +140,15 @@ uv run python -m longmemeval.judge runs/lme-full --variant s
   uv run python -m longmemeval.run --condition memory-lru --variant s --model $M \
       --history-budget 2000 --store-budget 8000 --name lme-memory-lru-$M
   ```
+- **Where a memory run loses the evidence.** Each answer of a `memory-*` run carries a
+  trace of how far the dataset's evidence turns got: never noted, noted then dropped, kept
+  but not recalled, or recalled. After judging, `longmemeval.losses` reports accuracy by
+  stage and question type. The trace follows the batch a note was written from, so it is an
+  upper bound: a note from the right batch need not hold the fact.
+
+  ```bash
+  uv run python -m longmemeval.losses runs/lme-memory-lru-$M
+  ```
 - Memory modules take any `memory.base.Observation` (a screen event, a chat turn) and recall
   for an explicit question when the decision context carries one.
 
