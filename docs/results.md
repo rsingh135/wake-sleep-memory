@@ -4,6 +4,112 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-11-30: No-harness baselines, Kimi-K3.1-Pro and DeepSeek-V4.1-Flash, at three reasoning efforts (#38)
+
+### Setup
+
+- **Models, on Sail Research's OpenAI-compatible endpoint, default (ASAP) tier, chat completions.**
+  - `moonshotai/Kimi-K3.1-Pro`: context 1,048,576. `deepseek-ai/DeepSeek-V4.1-Flash-1017`:
+    context 1,048,576. List prices per million tokens: $1.50 / $10.00 and $0.09 / $0.30.
+- **Three efforts, sent explicitly: `minimal`, `medium`, `max`** (Sail's top level). Temperature 0.
+- **No output limit.** Each request asked for the most Sail allows (DeepSeek 384,000 tokens; Kimi
+  whatever is left of its context). Every one of the 14,664 calls ended normally. They were made
+  with `scripts/sail_effort_runs.py`, which calls the repo's own run functions through a client that
+  overrides the effort and the output limit, so the 1,024 and 4,096 caps (and #42's reasoning room)
+  do not apply. The runs were made from commit `5ba2b6a` with the script before it was tidied for the
+  repo (formatting, the spend stop from an environment variable, dev split only). Where a cap would have cut a reply is noted below. The first pilot (36 requests)
+  supplied 3 evidence answers and 3 decisions per model and effort, with identical settings.
+- **Prompts:** the repo's own answer, decision and judge prompts, unchanged (`evidence` variant
+  for ProAgentBench). Nothing here is the benchmarks' own prompts.
+- **LongMemEval:** dev split, 150 questions, set `160d15d13ba2`; history budget 1,046,576, so no
+  session was dropped (the longest history is 128,392 ruler tokens).
+- **ProAgentBench:** condition `none`, eval subset `2082d12d8b8f`, 1,994 decisions (997 positive).
+  Intent is not scored: `data/samples/intent_labels.jsonl` was not available.
+- **Judge (LongMemEval):** `claude-opus-5-5` at medium effort, as Claude Code subagents, through
+  `longmemeval.judge_external`, unmodified: its prompts, system prompt, verdict rule and bootstrap.
+  50 prompts per subagent, run names hidden from it. Each reply is a sentence or two of reasoning
+  and then the verdict line (the system prompt allows that; the instruction asked for it).
+
+### LongMemEval, dev split (150 questions)
+
+Accuracy, with 95% bootstrap intervals:
+
+| Model | Effort | `none` | `full` | `evidence` (ceiling) |
+|---|---|---|---|---|
+| DeepSeek-V4.1-Flash | minimal | 0.080 [0.040, 0.127] | 0.760 [0.687, 0.827] | 0.873 [0.813, 0.920] |
+| DeepSeek-V4.1-Flash | medium | 0.080 [0.040, 0.127] | 0.913 [0.867, 0.953] | 0.907 [0.853, 0.947] |
+| DeepSeek-V4.1-Flash | max | 0.080 [0.040, 0.127] | 0.913 [0.860, 0.953] | 0.913 [0.867, 0.953] |
+| Kimi-K3.1-Pro | minimal | 0.080 [0.040, 0.127] | 0.933 [0.893, 0.967] | 0.947 [0.907, 0.980] |
+| Kimi-K3.1-Pro | medium | 0.080 [0.040, 0.127] | 0.913 [0.867, 0.953] | 0.947 [0.907, 0.980] |
+| Kimi-K3.1-Pro | max | 0.080 [0.040, 0.127] | 0.953 [0.920, 0.987] | 0.967 [0.933, 0.993] |
+
+`full` by question type, minimal / medium / max:
+
+| Question type (n) | DeepSeek | Kimi |
+|---|---|---|
+| single-session-user (21) | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 |
+| single-session-assistant (17) | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 |
+| single-session-preference (9) | 0.667 / 0.889 / 0.889 | 0.889 / 0.889 / 0.889 |
+| multi-session (40) | 0.700 / 0.850 / 0.875 | 0.875 / 0.875 / 0.925 |
+| temporal-reasoning (40) | 0.575 / 0.850 / 0.900 | 0.950 / 0.900 / 0.950 |
+| knowledge-update (23) | 0.826 / 1.000 / 0.870 | 0.913 / 0.870 / 0.957 |
+| answerable (138) | 0.761 / 0.913 / 0.913 | 0.935 / 0.913 / 0.957 |
+| abstention (12) | 0.750 / 0.917 / 0.917 | 0.917 / 0.917 / 0.917 |
+
+- **`none` works as a floor:** all six runs answered 0 of 138 answerable questions and abstained
+  correctly on all 12.
+- **Reasoning matters for DeepSeek on the full history.** At `minimal` (no reasoning tokens at
+  all) it scores 0.760; `medium` scores 0.913 (25 questions gained, 2 lost; exact paired test
+  p < 0.001). `medium` and `max` do not differ (4 gained, 4 lost). On `evidence` the efforts do
+  not differ (p ≥ 0.23).
+- **Kimi's `minimal` and `medium` are one level in practice:** median 106 and 107 reasoning tokens
+  per call, mean output 197 in both, and no difference in score (142 of 150 on `evidence`
+  in both; 140 vs 137 on `full`). `max` is higher on `full` (6 questions more than `medium`, none
+  lost, p = 0.03) and on `evidence` (3 more, none lost, p = 0.25). At `max`, 32 of 450 LongMemEval
+  answers ran past 1,024 output tokens, so a 1,024 cap would have cut them.
+- **Kimi leads DeepSeek** on `evidence` at `minimal` (13 vs 2 questions, p = 0.007) and `max`
+  (9 vs 1, p = 0.02), and on `full` at `minimal` (26 vs 0). Elsewhere the gaps are within noise.
+  These are 12 unadjusted paired tests; 95% intervals at n = 150 are ±4 to ±7 points.
+
+### ProAgentBench, `none`
+
+| Model | Effort | Accuracy | F1 | AUROC | False alarm |
+|---|---|---|---|---|---|
+| DeepSeek-V4.1-Flash | minimal | 0.576 | 0.560 | 0.619 | 0.386 |
+| DeepSeek-V4.1-Flash | medium | 0.571 | 0.541 | 0.603 | 0.365 |
+| DeepSeek-V4.1-Flash | max | 0.583 | 0.572 | 0.609 | 0.391 |
+| Kimi-K3.1-Pro | minimal | 0.603 | 0.614 | 0.628 | 0.427 |
+| Kimi-K3.1-Pro | medium | 0.603 | 0.613 | 0.628 | 0.423 |
+| Kimi-K3.1-Pro | max | 0.604 | 0.614 | 0.631 | 0.423 |
+
+- No parse failures in any run. Effort does not change either model's accuracy (paired p ≥ 0.16).
+- Kimi is more accurate than DeepSeek at every effort (p = 0.015, 0.002, 0.033 at `minimal`,
+  `medium`, `max`), by 2 to 3 points, with a higher false-alarm rate.
+- At `max`, 13 DeepSeek and 5 Kimi replies ran past 4,096 output tokens, the decision cap, so a
+  capped run would have cut them. These runs send the effort explicitly; `harness.run`'s decision
+  step passes effort `low`, so memory-harness runs on `main` are at a different level from these.
+
+### Tokens, cost and checks
+
+| Run (LongMemEval `full`) | DeepSeek | Kimi |
+|---|---|---|
+| Input tokens, per effort | 15.7M | 15.5M |
+| Output tokens, minimal / medium / max | 8k / 35k / 46k | 24k / 24k / 72k |
+
+- **Cost:** $121.00 for these runs (about $115.0 Kimi, $6.0 DeepSeek).
+- **Judge checks:** 2,700 verdicts, none unusable. 300 were graded twice by independent
+  subagents and all agreed. Every subagent was `claude-opus-5-5` at medium effort, saw its whole
+  batch, and opened no other run's files, answers or keys.
+- **Judging was redone once.** The first pass used a trimmed version of the judge prompt (no
+  system prompt, no final yes/no line, up to 108 answers per subagent). The table above is the
+  second pass, with the unmodified prompt. 3 of 2,700 verdicts changed, all from yes to no.
+- **Comparing with the GLM and Qwen runs (#37):** same questions, answer prompt, judge, judge
+  prompt and verdict rule. Those runs are at `minimal` with a 1,024 cap, so compare their rows with
+  `minimal` here. No `minimal` answer here exceeded 1,024 tokens, so the cap makes no difference.
+- **Not in these tables:** earlier runs at the 1,024 cap and Sail's default efforts, re-asks of
+  their cut-off answers, and ProAgentBench `recency` (a memory baseline). The held-out 350 was run
+  earlier in that form and is left out here, as #38 asks.
+
 ## 2026-11-30: LongMemEval no-harness baselines, GLM-5.3 and Qwen3.6-35B-A3B (#37)
 
 ### Setup
