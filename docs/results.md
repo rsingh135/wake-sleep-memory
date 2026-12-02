@@ -146,10 +146,56 @@ Qwen's context. `full` keeps the newest 260,000 tokens. Set `779d9c00526f`: 29 a
 - The fix closes a hole without moving the score, because quotes from the raw record were
   already covering most of what the missing notes would have held.
 
+### Notes that work out relative dates: no gain
+
+Wrong temporal-reasoning answers in the best run are mostly date arithmetic at answer time
+("three weeks ago" in a note dated by its conversation), not missing evidence: 32 of 40 had
+the evidence recalled and 19 were right. `…-record-resolve` asks the note writer to add the
+date a relative mention works out to.
+
+| Condition | Accuracy | temporal-reasoning | Against best |
+|---|---|---|---|
+| `memory-lru-archive-dense-record` (with the note-writing fix) | 0.780 [0.713, 0.847] | 0.600 | |
+| `memory-lru-archive-dense-record-resolve` | 0.753 [0.687, 0.820] | 0.600 | 8 / 12 (p = 0.50) |
+
+- Temporal-reasoning did not move (3 gained / 3 lost). Not adopted; the condition stays for
+  the record.
+
+### The same harness at effort `medium`
+
+One run of `memory-lru-archive-dense-record` (with the note-writing fix) at `--effort medium`,
+notes written at `medium` too, other settings unchanged. Baselines are #37's `medium` runs.
+
+| Qwen3.6-35B-A3B, dev 150 | `minimal` | `medium` |
+|---|---|---|
+| `full` (#37) | 0.720 [0.647, 0.787] | 0.773 [0.700, 0.840] |
+| `memory-lru-archive-dense-record`, 2,000 / 2,000 | 0.780 [0.713, 0.847] | 0.813 [0.747, 0.873] |
+| `evidence`, ceiling (#37) | 0.827 [0.767, 0.887] | 0.873 [0.813, 0.927] |
+
+| Question type (n) | harness `medium` | `full` `medium` (#37) |
+|---|---|---|
+| single-session-user (21) | 1.000 | 1.000 |
+| single-session-assistant (17) | 0.941 | 1.000 |
+| single-session-preference (9) | 0.667 | 0.556 |
+| multi-session (40) | 0.750 | 0.675 |
+| temporal-reasoning (40) | 0.775 | 0.700 |
+| knowledge-update (23) | 0.783 | 0.783 |
+| answerable (138) | 0.812 | 0.761 |
+| abstention (12) | 0.833 | 0.917 |
+
+- **The picture holds at `medium`:** the harness sits between `full` and the ceiling, 4
+  points above `full` and 6 below the ceiling, with overlapping intervals (unpaired).
+- **Reasoning, not recall, moved temporal-reasoning:** 0.600 at `minimal` to 0.775 at
+  `medium` with the same recall. Harness `medium` against harness `minimal` overall: 12
+  gained / 7 lost (p = 0.36).
+- Loss trace at `medium`: evidence recalled for 128 of 138 (107 correct), kept but not
+  recalled for 8 (3), never noted for 2 (2).
+
 ### Cost
 
 Qwen bills about $0.06 per million tokens. The runs of 2026-12-01 and 2026-12-02 in this
-entry, without the two older `memory-lru` and `memory-lru-archive` runs: about $7.
+entry, without the two older `memory-lru` and `memory-lru-archive` runs: about $18, of which
+the `medium` run is roughly $8.
 
 ## 2026-11-30: No-harness baselines, Kimi-K3.1-Pro and DeepSeek-V4.1-Flash, at three reasoning efforts (#38)
 
