@@ -74,7 +74,7 @@ Loss trace for `memory-lru-archive-dense-record`, 138 answerable questions:
 - Every evidence turn was quoted for 87 questions, of which 72 were answered correctly.
 - 28 questions were lost with the evidence recalled: the model had the material and still
   answered wrong. This is why the run sits near the `evidence` ceiling.
-- 141 note-writing replies were unusable (see the note-writing entry below).
+- 141 note-writing replies were unusable (see the note-writing section below).
 
 ### Two recall switches that did not help
 
@@ -131,9 +131,25 @@ Qwen's context. `full` keeps the newest 260,000 tokens. Set `779d9c00526f`: 29 a
   (1 correct), never noted for 5 (all 5 correct, from record quotes). The store held about
   29 notes of roughly 630 written per question. 694 note-writing replies were unusable.
 
+### Note-writing replies that could not be read
+
+- **Cause.** 141 note-writing replies were unusable in the best run (about 1 per question)
+  and 694 in the 30-question `m` run. Across every cached Qwen note-writing reply, 1,509 of
+  39,436 failed to parse, in two ways:
+  - 555 held real operations in a shape the parser refused: inside a copy of the schema
+    with unbalanced braces, as a bare list, or as a single operation.
+  - 954 only repeated the schema.
+- **Fix.** The first kind is now read. A reply that is still unusable is asked for once
+  more, with a sentence saying what was wrong.
+- **Result, same condition rerun:** 0 unusable replies; evidence never noted falls from 4
+  questions to 0; accuracy unchanged at 0.780 [0.713, 0.847] (2 gained / 2 lost).
+- The fix closes a hole without moving the score, because quotes from the raw record were
+  already covering most of what the missing notes would have held.
+
 ### Cost
 
-Qwen bills about $0.06 per million tokens. All runs in this entry together: about $7.
+Qwen bills about $0.06 per million tokens. The runs of 2026-12-01 and 2026-12-02 in this
+entry, without the two older `memory-lru` and `memory-lru-archive` runs: about $7.
 
 ## 2026-11-30: No-harness baselines, Kimi-K3.1-Pro and DeepSeek-V4.1-Flash, at three reasoning efforts (#38)
 
