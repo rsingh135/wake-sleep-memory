@@ -88,10 +88,27 @@ CHAT_PURPOSE = (
     "Write in the language of the conversation. Answer with the requested JSON only."
 )
 
-PURPOSES = {"habit": _PURPOSE, "trigger": TRIGGER_PURPOSE, "chat": CHAT_PURPOSE}
+# The same, with events the user places relative to the conversation ("three weeks ago")
+# worked out to a date while the conversation's own date is at hand: at question time the
+# answering model has to do that arithmetic from the note alone, and often gets it wrong.
+CHAT_RESOLVE_PURPOSE = CHAT_PURPOSE.replace(
+    " Do not record small talk.",
+    " When the user places an event relative to the conversation ('yesterday', 'last "
+    "Saturday', 'three weeks ago', 'for two months now'), keep their words and add the date "
+    "it works out to from the conversation's date, as '(about YYYY-MM-DD)'. Do not record "
+    "small talk.",
+)
+assert CHAT_RESOLVE_PURPOSE != CHAT_PURPOSE
+
+PURPOSES = {
+    "habit": _PURPOSE,
+    "trigger": TRIGGER_PURPOSE,
+    "chat": CHAT_PURPOSE,
+    "chat-resolve": CHAT_RESOLVE_PURPOSE,
+}
 # What one stored memory is called in the extraction task. The habit wording is kept byte for
 # byte: the response cache is keyed on the prompt.
-_UNIT = {"chat": "memory"}
+_UNIT = {"chat": "memory", "chat-resolve": "memory"}
 
 EXTRACT_SCHEMA: dict[str, Any] = {
     "type": "object",

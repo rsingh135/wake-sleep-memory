@@ -283,12 +283,14 @@ def _memory(
     record: bool = False,
     widen: bool = False,
     dated: bool = False,
+    resolve: bool = False,
     oracle: bool = False,
 ) -> ConditionFactory:
     """``dense`` ranks recall by sentence embeddings instead of character overlap. ``record``
     lets recall quote from the whole raw record, with a quarter of the budget for notes.
     ``widen`` lets the three best-ranked notes search the record too. ``dated`` shows notes
-    oldest first with their dates."""
+    oldest first with their dates. ``resolve`` has the notes work out relative dates ("three
+    weeks ago") to a date when they are written."""
     name = "-".join(
         ["memory", policy]
         + ["archive"] * archive
@@ -296,6 +298,7 @@ def _memory(
         + ["record"] * record
         + ["widen"] * widen
         + ["dated"] * dated
+        + ["resolve"] * resolve
         + ["oracle"] * oracle
     )
     recall: dict[str, object] = {}
@@ -316,7 +319,7 @@ def _memory(
             lambda: CacheMemory(
                 llm,
                 policy=policy,
-                purpose="chat",
+                purpose="chat-resolve" if resolve else "chat",
                 model=model,
                 effort=effort,
                 batch_size=20,
@@ -347,6 +350,9 @@ CONDITIONS: dict[str, ConditionFactory] = {
     "memory-lru-archive-dense-record": _memory("lru", archive=True, dense=True, record=True),
     # True forgetting (no archive) with the better recall: what the eviction policy costs,
     # and the most any policy could keep (an oracle that never evicts evidence notes).
+    "memory-lru-archive-dense-record-resolve": _memory(
+        "lru", archive=True, dense=True, record=True, resolve=True
+    ),
     "memory-lru-dense": _memory("lru", dense=True),
     "memory-oldest-dense": _memory("oldest", dense=True),
     "memory-lru-dense-oracle": _memory("lru", dense=True, oracle=True),

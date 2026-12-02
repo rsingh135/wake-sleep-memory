@@ -676,3 +676,11 @@ def test_oracle_eviction_keeps_the_evidence_notes_a_policy_would_drop() -> None:
     assert memory.items and all(memory.protect(item) for item in memory.items)
     plain = CONDITIONS["memory-lru-dense"](_NoteTaker(), "m", 12).remember(inst)
     assert [i.text for i in plain.items] != [i.text for i in memory.items]
+
+
+def test_resolve_condition_asks_notes_to_work_out_relative_dates() -> None:
+    from memory.selfedit import CHAT_PURPOSE, PURPOSES
+
+    assert "memory-lru-archive-dense-record-resolve" in CONDITIONS
+    assert "(about YYYY-MM-DD)" in PURPOSES["chat-resolve"]
+    assert "(about YYYY-MM-DD)" not in CHAT_PURPOSE
