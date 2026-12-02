@@ -114,6 +114,9 @@ uv run python -m longmemeval.judge runs/lme-full --variant s
 | `evidence` | only the sessions marked as evidence: perfect retrieval, the ceiling |
 | `memory-lru`, `memory-oldest` | notes our memory harness wrote while reading the sessions, recalled for the question |
 | `memory-lru-archive`, `memory-oldest-archive` | the same, but evicted notes go to an archive recall can still reach, and recall quotes the raw conversation behind the notes it shows |
+| `memory-lru-archive-dense` | the same, with recall ranked by sentence embeddings instead of character overlap (needs `uv sync --extra embed`) |
+| `memory-lru-archive-dense-record` | the same, but quotes may come from anywhere in the raw record, and notes get a quarter of the recall budget instead of half |
+| `retrieval-lexical`, `retrieval-dense` | plain retrieval at the same budget: the most relevant passages of the whole history, no notes, no model calls |
 
 - `--model` picks the answering model.
 - **Held-out questions.** Runs use the `dev` split by default: 150 questions, every type in

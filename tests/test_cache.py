@@ -420,3 +420,28 @@ def test_overwrite_does_not_drop_a_promoted_note_from_both_levels() -> None:
         "The user adopted a grey cat",
         "The user bought a red kettle",
     ]
+
+
+def test_recall_can_quote_from_the_whole_record_not_only_behind_the_notes_shown() -> None:
+    from datetime import timedelta
+
+    import pytest
+
+    from memory.base import DecisionContext, approx_tokens
+
+    ask = "How much did the kettle cost?"
+    # No budget share for notes before quotes: nothing is shown yet, so the default scope
+    # (the conversations behind the notes shown) has nothing to quote from.
+    memory, day = _chat_memory(archive=True, note_share=0.0)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query=ask)
+    assert "40 dollars" not in memory.recall(ctx, 120)
+
+    memory, _ = _chat_memory(archive=True, note_share=0.0, quote_scope="record")
+    out = memory.recall(ctx, 120)
+    assert "40 dollars" in out and approx_tokens(out) <= 120
+    assert any(
+        p.text.startswith("It cost 40") or "40 dollars" in p.text for p in memory.last_quoted
+    )
+
+    with pytest.raises(ValueError, match="quote scope"):
+        _chat_memory(archive=True, quote_scope="everything")

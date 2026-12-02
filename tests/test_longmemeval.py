@@ -644,3 +644,23 @@ def test_answer_prompt_names_notes_for_memory_conditions() -> None:
     cond = CONDITIONS["memory-lru"](_NoteTaker(), "m", 10_000)
     answer(llm, instance(), cond, model="m", history_budget=10_000)
     assert "## Your notes from past conversations" in llm.prompts[0]
+
+
+def test_retrieval_quotes_the_most_relevant_passages_within_the_budget() -> None:
+    from longmemeval.conditions import Retrieval
+    from memory.base import approx_tokens
+    from memory.relevance import LexicalRelevance
+
+    inst = instance()
+    condition = Retrieval("retrieval-lexical", LexicalRelevance())
+    whole = condition.history(inst, 100_000)
+    # A turn that shares nothing with the question is never quoted.
+    assert "my bike is blue" in whole and all(ln.startswith("> ") for ln in whole.splitlines())
+    small = condition.history(inst, 30)
+    assert (
+        small and approx_tokens(small) <= 30 and set(small.splitlines()) <= set(whole.splitlines())
+    )
+    assert condition.history(inst, 0) == ""
+    assert {"retrieval-lexical", "retrieval-dense", "memory-lru-archive-dense-record"} <= set(
+        CONDITIONS
+    )

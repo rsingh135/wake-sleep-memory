@@ -17,11 +17,13 @@ from pydantic import BaseModel
 from harness.llm import LLM
 from longmemeval.loader import Instance, Session
 from memory.base import DecisionContext, approx_tokens
-from memory.cache import CacheMemory
+from memory.cache import CacheMemory, Passage, label_of, most_relevant, passages
+from memory.relevance import EmbeddingRelevance, LexicalRelevance, Relevance
 from memory.selfedit import SelfEditMemory
 
 SESSIONS_HEADING = "Past conversations (oldest first)"
 NOTES_HEADING = "Your notes from past conversations"
+PASSAGES_HEADING = "Passages from past conversations (oldest first)"
 
 
 class Condition(Protocol):
@@ -223,6 +225,29 @@ class MemoryHarness:
         return recall_traced(self.remember(instance), instance, ctx, budget_tokens)
 
 
+class Retrieval:
+    """Plain retrieval, no notes and no model calls: the passages of the whole history most
+    relevant to the question, within the budget. The baseline a memory harness that quotes
+    the raw record has to beat at the same budget; it cuts and quotes passages as the
+    harness's archive does."""
+
+    heading = PASSAGES_HEADING
+
+    def __init__(self, name: str, relevance: Relevance) -> None:
+        self.name = name
+        self._relevance = relevance
+
+    def history(self, instance: Instance, budget_tokens: int) -> str:
+        candidates = [
+            Passage(turn.start, k, label_of(turn), piece)
+            for session in instance.sessions
+            for turn in turns_of(session)
+            for k, piece in enumerate(passages(turn.render()))
+        ]
+        chosen = most_relevant(self._relevance, instance.question, candidates, budget_tokens)
+        return "\n".join(p.quote for p in sorted(chosen, key=lambda p: (p.start, p.index)))
+
+
 class ConditionFactory(Protocol):
     """(llm, answering model, store budget, reasoning effort) -> condition. The no-harness
     ones use none of them."""
@@ -232,8 +257,19 @@ class ConditionFactory(Protocol):
     ) -> Condition: ...
 
 
-def _memory(policy: str, *, archive: bool = False) -> ConditionFactory:
-    name = f"memory-{policy}" + ("-archive" if archive else "")
+def _memory(
+    policy: str, *, archive: bool = False, dense: bool = False, record: bool = False
+) -> ConditionFactory:
+    """``dense`` ranks recall by sentence embeddings instead of character overlap. ``record``
+    lets recall quote from the whole raw record, with a quarter of the budget for notes."""
+    name = "-".join(
+        ["memory", policy] + ["archive"] * archive + ["dense"] * dense + ["record"] * record
+    )
+    recall: dict[str, object] = {}
+    if dense:
+        recall["relevance"] = EmbeddingRelevance()
+    if record:
+        recall |= {"quote_scope": "record", "note_share": 0.25}
 
     def make(llm: LLM, model: str, store_budget: int, effort: str | None = None) -> Condition:
         return MemoryHarness(
@@ -248,6 +284,7 @@ def _memory(policy: str, *, archive: bool = False) -> ConditionFactory:
                 effort=effort,
                 batch_size=20,
                 archive=archive,
+                **recall,
             ),
             store_budget,
         )
@@ -266,4 +303,15 @@ CONDITIONS: dict[str, ConditionFactory] = {
     # also quotes the raw conversation behind the notes it shows.
     "memory-lru-archive": _memory("lru", archive=True),
     "memory-oldest-archive": _memory("oldest", archive=True),
+    # Recall ranked by sentence embeddings (needs the `embed` extra), and with quotes drawn
+    # from the whole record instead of only the conversations behind the notes shown.
+    "memory-lru-archive-dense": _memory("lru", archive=True, dense=True),
+    "memory-lru-archive-dense-record": _memory("lru", archive=True, dense=True, record=True),
+    # Plain retrieval over the raw history at the same budget: no notes, no model calls.
+    "retrieval-lexical": lambda llm, model, store_budget, effort=None: Retrieval(
+        "retrieval-lexical", LexicalRelevance()
+    ),
+    "retrieval-dense": lambda llm, model, store_budget, effort=None: Retrieval(
+        "retrieval-dense", EmbeddingRelevance()
+    ),
 }

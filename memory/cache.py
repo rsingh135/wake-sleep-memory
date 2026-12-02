@@ -68,6 +68,7 @@ from harness.llm import LLM
 from memory.base import DecisionContext, Observation, approx_tokens
 from memory.importance import ImportanceConfig, forget, score_importance
 from memory.items import MemoryItem, store_tokens
+from memory.relevance import Relevance
 from memory.selfedit import SelfEditMemory
 
 # Sort keys: the item with the smallest key is evicted first.
@@ -164,6 +165,27 @@ def passages(text: str, limit: int = PASSAGE_TOKENS) -> list[str]:
     return pieces
 
 
+QUOTE_SCOPES = ("shown", "record")
+
+
+def most_relevant(
+    relevance: Relevance, query: str, candidates: Sequence[Passage], budget_tokens: int
+) -> list[Passage]:
+    """The passages most relevant to ``query`` whose quotes fit the budget, best first."""
+    if not candidates:
+        return []
+    scores = relevance.scores(query, [p.text for p in candidates])
+    chosen: list[Passage] = []
+    spent = 0
+    for i in sorted(range(len(candidates)), key=lambda i: -scores[i]):
+        cost = approx_tokens(candidates[i].quote) + 1
+        if scores[i] <= 0 or spent + cost > budget_tokens:
+            break
+        chosen.append(candidates[i])
+        spent += cost
+    return chosen
+
+
 @dataclass
 class _RunningSleep:
     """A sleep that has planned on a snapshot and not yet committed."""
@@ -187,6 +209,8 @@ class CacheMemory(SelfEditMemory):
         sleep_duration: timedelta = timedelta(0),
         commit: str = "validate",
         archive: bool = False,
+        note_share: float = NOTE_SHARE,
+        quote_scope: str = "shown",
         **selfedit_kwargs: Any,
     ) -> None:
         if policy not in POLICIES:
@@ -205,6 +229,12 @@ class CacheMemory(SelfEditMemory):
         # edit); the archive is only reached by recall, and a demoted note that is recalled
         # is promoted back, as a hit in a lower cache level would be.
         self._archive = archive
+        # Recall with an archive: the share of the budget notes get before quotes, and where
+        # quotes may come from: the batches behind the notes shown, or the whole record.
+        if quote_scope not in QUOTE_SCOPES:
+            raise ValueError(f"unknown quote scope {quote_scope!r}; one of {QUOTE_SCOPES}")
+        self._note_share = note_share
+        self._quote_scope = quote_scope
         self.archived: list[MemoryItem] = []
         self.raw: dict[str, list[Passage]] = {}
         self.last_quoted: list[Passage] = []  # raw passages the last recall quoted
@@ -260,21 +290,16 @@ class CacheMemory(SelfEditMemory):
                 shown.append(item)
                 used += item.tokens
 
-        take_notes(int(budget_tokens * NOTE_SHARE))
-        batches = {b for item in shown for b in item.sources}
+        take_notes(int(budget_tokens * self._note_share))
+        if self._quote_scope == "record":
+            batches = set(self.raw)
+        else:
+            batches = {b for item in shown for b in item.sources}
         candidates = [p for b in sorted(batches) for p in self.raw.get(b, [])]
-        quoted: list[Passage] = []
-        if candidates:
-            p_scores = self._relevance.scores(query, [p.text for p in candidates])
-            spent = approx_tokens(heading) + 1
-            for i in sorted(range(len(candidates)), key=lambda i: -p_scores[i]):
-                cost = approx_tokens(candidates[i].quote) + 1
-                if p_scores[i] <= 0 or used + spent + cost > budget_tokens:
-                    break
-                quoted.append(candidates[i])
-                spent += cost
-            if quoted:
-                used += spent
+        room = budget_tokens - used - approx_tokens(heading) - 1
+        quoted = most_relevant(self._relevance, query, candidates, room)
+        if quoted:
+            used = budget_tokens - room + sum(approx_tokens(p.quote) + 1 for p in quoted)
         take_notes(budget_tokens)
 
         archived_ids = {item.id for item in self.archived}
