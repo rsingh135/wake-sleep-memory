@@ -125,7 +125,8 @@ def test_operations_add_update_and_delete() -> None:
 
 
 def test_bad_extraction_output_changes_nothing() -> None:
-    llm = ScriptedLLM(extract=[ops(("ADD", "", "keeps me")), "not json", {"operations": "x"}])
+    bad = ["not json", "not json", {"operations": "x"}, {"operations": "x"}]
+    llm = ScriptedLLM(extract=[ops(("ADD", "", "keeps me")), *bad])
     memory = SelfEditMemory(llm, batch_size=1)
     for i in (1, 2, 3):
         memory.observe(ev(i))
@@ -274,12 +275,37 @@ def test_short_flush_keeps_a_full_context_tail() -> None:
 
 def test_unusable_or_cut_off_replies_are_counted() -> None:
     cut = Completion(text='{"operations": [', model="m", usage=Usage(), stop_reason="max_tokens")
-    llm = ScriptedLLM(extract=["not json", cut, ops(("ADD", "", "ok"))])
+    llm = ScriptedLLM(extract=["not json", "still not", cut, cut, ops(("ADD", "", "ok"))])
     memory = SelfEditMemory(llm, batch_size=1)
     for i in (1, 2, 3):
         memory.observe(ev(i))
     assert memory.failures["extract"] == 2
     assert texts(memory) == ["ok"]
+
+
+def test_an_unusable_reply_is_asked_for_once_more() -> None:
+    echo = {"operations": {"type": "array", "items": {"type": "object"}}}
+    llm = ScriptedLLM(extract=[echo, ops(("ADD", "", "second try"))])
+    memory = SelfEditMemory(llm, batch_size=1)
+    memory.observe(ev(1))
+    first, second = (prompt for _, _, prompt in llm.calls)
+    assert second.startswith(first) and "Do not repeat the schema" in second
+    assert "Do not repeat the schema" not in first
+    assert texts(memory) == ["second try"]
+    assert memory.failures["extract"] == 0 and memory.stats["extract_retries"] == 1
+
+
+def test_operations_are_read_from_the_malformed_shapes_small_models_reply_with() -> None:
+    one = '{"op": "ADD", "id": "", "text": "a"}'
+    two = '{"op": "ADD", "id": "", "text": "b"}'
+    wrapped = '{"type": "object", "properties": {"operations": [' + one + "]}"  # a brace short
+    closed = '{"type": "object", "properties": {"operations": [' + two + ']}}, "required": []}'
+    llm = ScriptedLLM(extract=[wrapped, closed, f"{one},\n {two}", one, f"[{two}]"])
+    memory = SelfEditMemory(llm, batch_size=1)
+    for i in range(5):
+        memory.observe(ev(i))
+    assert texts(memory) == ["a", "b", "a", "b", "a", "b"]
+    assert memory.failures["extract"] == 0 and memory.stats["extract_retries"] == 0
 
 
 def test_memories_keep_the_language_of_the_activity() -> None:
