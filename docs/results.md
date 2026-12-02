@@ -4,6 +4,54 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-01: knowledge-graph priors at 8,000 / 2,000 on DeepSeek-V4.1-Flash (#10)
+
+The 8,000 / 2,000 reference from the 2026-11-27 plan, run on DeepSeek instead of Haiku so that
+the memory row has the same decision model as the no-harness DeepSeek baseline (#38). The
+baseline is that entry's `none` run at effort `minimal`, not a rerun. These numbers cannot be
+paired with any Haiku row (`selfedit`, `evict-*`, or the 400 / 150 entry below).
+
+- **Settings, as in #38:** `deepseek-ai/DeepSeek-V4.1-Flash-1017` on Sail's default tier, chat
+  completions, effort `minimal` (no reasoning tokens on any call), temperature 0, no output limit,
+  prompt `evidence`, main set `2082d12d8b8f`. The requests go through
+  `scripts/sail_effort_runs.py`'s client. A run script outside the repo adds the memory condition,
+  which that script does not support: it collects the requests offline, sends them, then replays
+  from the cache. The current code builds the same `none` requests as #38's run (1,994 of 1,994),
+  so the comparison differs only in the memory text.
+- One run. All 1,994 calls ended normally; none failed to parse. `rag` was run the same way (#9).
+
+| Condition | Acc | False alarm | Said yes | AUROC | Fresh acc | Fresh AUROC | Sleeps over budget | Memories cut | Peak store |
+|---|---|---|---|---|---|---|---|---|---|
+| `none` (#38, `minimal`) | 0.576 | 0.386 | 0.462 | 0.619 | 0.595 | 0.523 | n/a | n/a | n/a |
+| `rag` | 0.577 | 0.430 | 0.507 | 0.620 | 0.580 | 0.509 | 76 of 96 | 20,477 | 54,939 |
+| `kg` | 0.555 | 0.793 | 0.849 | 0.631 | 0.484 | 0.603 | 56 of 96 | 8,719 | 23,057 |
+
+Paired, 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero. Exploratory, not
+corrected:
+
+| Comparison | Decisions | AUROC | Accuracy | False alarm | Said yes |
+|---|---|---|---|---|---|
+| `kg` minus `none` | all (1,994) | +0.013 [-0.014, +0.038] | -0.021 [-0.052, +0.010] | **+0.407 [+0.370, +0.443]** | **+0.386 [+0.363, +0.409]** |
+| | fresh (733) | **+0.080 [+0.030, +0.133]** | **-0.111 [-0.162, -0.055]** | **+0.398 [+0.338, +0.452]** | **+0.435 [+0.390, +0.479]** |
+| | in-window (1,261) | -0.032 [-0.069, +0.004] | +0.031 [-0.005, +0.065] | **+0.416 [+0.373, +0.463]** | **+0.358 [+0.332, +0.384]** |
+| `kg` minus `rag` | all (1,994) | +0.011 [-0.014, +0.038] | -0.022 [-0.048, +0.008] | **+0.363 [+0.328, +0.399]** | **+0.342 [+0.318, +0.365]** |
+| | fresh (733) | **+0.094 [+0.041, +0.146]** | **-0.095 [-0.149, -0.045]** | **+0.369 [+0.311, +0.422]** | **+0.409 [+0.364, +0.454]** |
+
+- **The same pattern as on Haiku at 400 / 150, with a stronger push to yes:** KG says yes to 85%
+  of decisions against `none`'s 46%. With a threshold fit on the other users, accuracy is
+  +0.026 [-0.020, +0.066] overall and -0.012 [-0.044, +0.012] on fresh decisions.
+- **The fresh gain is again mostly p001 and p013.** Fresh AUROC, `none` to `kg`: p001 0.498 to
+  0.667, p013 0.435 to 0.609. p004 falls by 0.207 (34 decisions, 5 positive) and p006 by 0.138
+  (39); the other three move by +0.002 to +0.030. Without p001 and p013 the gain is
+  +0.012 [-0.051, +0.083] (one-off bootstrap, 478 decisions), so under the 2026-11-27 plan this
+  is not a result.
+- Memory reached every decision: mean 232 tokens, maximum 266, so most of the 2,000-token recall
+  budget is unused. The store bound for 5 of 7 users.
+- The leakage check of the 400 / 150 entry was not repeated at this budget.
+- No second DeepSeek `none` run exists, so its run-to-run noise is unknown.
+- Intent scores are not reported: the run had no intent labels.
+- List-price estimate from the cost log: `kg` $0.33 (`rag` $0.32).
+
 ## 2026-12-01: knowledge-graph priors at 400 / 150 on the main set (#10)
 
 Same setting as the 2026-11-28 runs: store 400 / recall 150, main set (fingerprint
@@ -40,7 +88,7 @@ corrected:
 - The recall text of 300 sampled decisions (200 fresh) was unchanged when every event starting at
   or after the decision was removed from the log, so the gain does not come from later events.
 - Memory reached all but 10 decisions: mean 128 tokens, maximum 146.
-- Not run: the 8,000 / 2,000 reference in the 2026-11-27 plan.
+- The 8,000 / 2,000 reference was run on DeepSeek (entry above), not on Haiku.
 - Intent scores are not reported: the run had no intent labels.
 - List-price estimate from the cost log: `kg` $0.64 (`none` $0.57, listed under #9).
 
