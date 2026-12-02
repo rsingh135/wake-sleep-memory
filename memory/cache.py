@@ -255,6 +255,9 @@ class CacheMemory(SelfEditMemory):
         # date of the conversations it was written from, as quotes already are.
         self._widen = widen
         self._dated = dated
+        # For studies only: notes this marks are evicted last, whatever the policy. An oracle
+        # that knows which notes a later question needs gives the most any policy could keep.
+        self.protect: Callable[[MemoryItem], bool] | None = None
         self.archived: list[MemoryItem] = []
         self.raw: dict[str, list[Passage]] = {}
         self.last_quoted: list[Passage] = []  # raw passages the last recall quoted
@@ -407,7 +410,11 @@ class CacheMemory(SelfEditMemory):
     ) -> tuple[list[MemoryItem], list[MemoryItem]]:
         """What sleep decides for ``items``: ``(kept, evicted)``. Scores importance in place."""
         if self.policy != "scored":
-            return evict(items, budget_tokens, KEYS[self.policy])
+            key = KEYS[self.policy]
+            if self.protect is not None:
+                protect = self.protect
+                return evict(items, budget_tokens, lambda i: (protect(i), key(i)))
+            return evict(items, budget_tokens, key)
         if self.config.w_llm > 0 and items:
             score_importance(self._llm, items)
             if any(item.importance is None for item in items):

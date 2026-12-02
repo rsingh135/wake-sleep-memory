@@ -158,6 +158,16 @@ NO_EVIDENCE = "no evidence marked"
 STAGES = ("never noted", "noted, then dropped", "kept, not recalled", "recalled", NO_EVIDENCE)
 
 
+def _evidence_turns(instance: Instance) -> set[datetime]:
+    """When the turns the dataset marks as evidence were said."""
+    return {
+        turn.start
+        for session in instance.sessions
+        for turn, said in zip(turns_of(session), session.turns, strict=True)
+        if said.has_answer
+    }
+
+
 def recall_traced(
     memory: SelfEditMemory, instance: Instance, ctx: DecisionContext, budget_tokens: int
 ) -> tuple[str, MemoryTrace]:
@@ -165,12 +175,7 @@ def recall_traced(
     # Where the notes are is read before the recall, which promotes archived notes it shows.
     held, archived = list(memory.items), list(getattr(memory, "archived", []))
     text = memory.recall(ctx, budget_tokens)
-    evidence = {
-        turn.start
-        for session in instance.sessions
-        for turn, said in zip(turns_of(session), session.turns, strict=True)
-        if said.has_answer
-    }
+    evidence = _evidence_turns(instance)
     batches = {b for b, starts in memory.batches.items() if evidence.intersection(starts)}
     store = {b for item in held for b in item.sources}
     archive = {b for item in archived for b in item.sources}
@@ -200,14 +205,27 @@ class MemoryHarness:
     heading = NOTES_HEADING
 
     def __init__(
-        self, name: str, make_memory: Callable[[], SelfEditMemory], store_budget: int
+        self,
+        name: str,
+        make_memory: Callable[[], SelfEditMemory],
+        store_budget: int,
+        *,
+        oracle: bool = False,
     ) -> None:
         self.name = name
         self._make_memory = make_memory
         self._store_budget = store_budget
+        self._oracle = oracle
 
     def remember(self, instance: Instance) -> SelfEditMemory:
         memory = self._make_memory()
+        if self._oracle:
+            # Not a method: the bound on forgetting. Notes written from a batch that holds an
+            # evidence turn are evicted last, which no policy without the answer key can do.
+            evidence = _evidence_turns(instance)
+            memory.protect = lambda item: any(  # type: ignore[attr-defined]
+                t in evidence for b in item.sources for t in memory.batches.get(b, ())
+            )
         for session in instance.sessions:
             for turn in turns_of(session):
                 memory.observe(turn)
@@ -265,6 +283,7 @@ def _memory(
     record: bool = False,
     widen: bool = False,
     dated: bool = False,
+    oracle: bool = False,
 ) -> ConditionFactory:
     """``dense`` ranks recall by sentence embeddings instead of character overlap. ``record``
     lets recall quote from the whole raw record, with a quarter of the budget for notes.
@@ -277,6 +296,7 @@ def _memory(
         + ["record"] * record
         + ["widen"] * widen
         + ["dated"] * dated
+        + ["oracle"] * oracle
     )
     recall: dict[str, object] = {}
     if dense:
@@ -304,6 +324,7 @@ def _memory(
                 **recall,
             ),
             store_budget,
+            oracle=oracle,
         )
 
     return make
@@ -324,6 +345,11 @@ CONDITIONS: dict[str, ConditionFactory] = {
     # from the whole record instead of only the conversations behind the notes shown.
     "memory-lru-archive-dense": _memory("lru", archive=True, dense=True),
     "memory-lru-archive-dense-record": _memory("lru", archive=True, dense=True, record=True),
+    # True forgetting (no archive) with the better recall: what the eviction policy costs,
+    # and the most any policy could keep (an oracle that never evicts evidence notes).
+    "memory-lru-dense": _memory("lru", dense=True),
+    "memory-oldest-dense": _memory("oldest", dense=True),
+    "memory-lru-dense-oracle": _memory("lru", dense=True, oracle=True),
     # No-delay additions to recall, alone and together.
     "memory-lru-archive-dense-record-widen": _memory(
         "lru", archive=True, dense=True, record=True, widen=True

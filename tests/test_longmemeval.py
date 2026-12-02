@@ -664,3 +664,15 @@ def test_retrieval_quotes_the_most_relevant_passages_within_the_budget() -> None
     assert {"retrieval-lexical", "retrieval-dense", "memory-lru-archive-dense-record"} <= set(
         CONDITIONS
     )
+
+
+def test_oracle_eviction_keeps_the_evidence_notes_a_policy_would_drop() -> None:
+    inst = instance()
+    # A store with room for nothing: the policy alone drops every note, evidence included.
+    _, trace = CONDITIONS["memory-lru-dense"](_NoteTaker(), "m", 0).recall(inst, 0)
+    assert trace.kept == 0
+    # The oracle evicts evidence notes last, so with room for some notes they are the ones kept.
+    memory = CONDITIONS["memory-lru-dense-oracle"](_NoteTaker(), "m", 12).remember(inst)
+    assert memory.items and all(memory.protect(item) for item in memory.items)
+    plain = CONDITIONS["memory-lru-dense"](_NoteTaker(), "m", 12).remember(inst)
+    assert [i.text for i in plain.items] != [i.text for i in memory.items]
