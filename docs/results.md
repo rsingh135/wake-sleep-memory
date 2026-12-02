@@ -4,6 +4,49 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-01: RAG at 8,000 / 2,000 on DeepSeek-V4.1-Flash (#9)
+
+The 8,000 / 2,000 reference from the 2026-11-27 plan, run on DeepSeek instead of Haiku so that
+the memory row has the same decision model as the no-harness DeepSeek baseline (#38). The
+baseline is that entry's `none` run at effort `minimal`, not a rerun. These numbers cannot be
+paired with any Haiku row (`selfedit`, `evict-*`, or the 400 / 150 entry below).
+
+- **Settings, as in #38:** `deepseek-ai/DeepSeek-V4.1-Flash-1017` on Sail's default tier, chat
+  completions, effort `minimal` (no reasoning tokens on any call), temperature 0, no output limit,
+  prompt `evidence`, main set `2082d12d8b8f`. The requests go through
+  `scripts/sail_effort_runs.py`'s client. A run script outside the repo adds the memory condition,
+  which that script does not support: it collects the requests offline, sends them, then replays
+  from the cache. The current code builds the same `none` requests as #38's run (1,994 of 1,994),
+  so the comparison differs only in the memory text.
+- Embeddings as below. One run. All 1,994 calls ended normally; none failed to parse.
+
+| Condition | Acc | False alarm | Said yes | AUROC | Fresh acc | Fresh AUROC | Sleeps over budget | Memories cut | Peak store |
+|---|---|---|---|---|---|---|---|---|---|
+| `none` (#38, `minimal`) | 0.576 | 0.386 | 0.462 | 0.619 | 0.595 | 0.523 | n/a | n/a | n/a |
+| `rag` | 0.577 | 0.430 | 0.507 | 0.620 | 0.580 | 0.509 | 76 of 96 | 20,477 | 54,939 |
+
+Paired, `rag` minus `none`, 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero.
+Exploratory, not corrected:
+
+| Decisions | AUROC | Accuracy | False alarm | Said yes |
+|---|---|---|---|---|
+| all (1,994) | +0.001 [-0.013, +0.016] | +0.001 [-0.018, +0.020] | **+0.044 [+0.020, +0.071]** | **+0.045 [+0.027, +0.064]** |
+| fresh (733) | -0.014 [-0.040, +0.015] | -0.015 [-0.042, +0.014] | +0.030 [-0.006, +0.066] | +0.026 [-0.004, +0.053] |
+| in-window (1,261) | +0.002 [-0.020, +0.023] | +0.010 [-0.014, +0.033] | **+0.059 [+0.020, +0.096]** | **+0.056 [+0.033, +0.077]** |
+
+- **Same result as on Haiku at 400 / 150: no ranking gain anywhere, and more yes answers.** No
+  user's fresh AUROC rises by more than 0.009; p006 falls by 0.108 (39 decisions).
+- **8,000 tokens is still not the whole history.** The store was over budget at 76 of 96 sleeps.
+  In a replay without API calls, the store at a decision held a median 14,100 tokens (399 lines,
+  46% from the same day), against 27,000 to 220,000 tokens in each user's whole log. A store of
+  250,000 tokens would cut nothing.
+- **The recall budget is mostly unused:** RAG recalls at most 5 events, a mean of 173 tokens
+  (maximum 415) of the 2,000.
+- No second DeepSeek `none` run exists, so its run-to-run noise is unknown (Haiku's two `none`
+  runs differ by 0.011 AUROC and 0.024 fresh AUROC).
+- Intent scores are not reported: the run had no intent labels.
+- List-price estimate from the cost log: `rag` $0.32.
+
 ## 2026-12-01: RAG baseline at 400 / 150 on the main set (#9)
 
 Same setting as the 2026-11-28 runs: store 400 / recall 150, main set (fingerprint
@@ -36,10 +79,15 @@ excludes zero. Exploratory, not corrected:
 - Memory reached all but 3 decisions: mean 136 tokens, maximum 148, 4.3 lines of the 5 allowed.
   The store was over budget before 94 of 96 sleeps, so 400 limits what survives a sleep, not what
   is available within a day.
+- **At 400 tokens RAG can only search recent events.** Each sleep cuts the store to 400 tokens, so
+  in a replay without API calls a median 96% of the store at a decision was from the same day
+  (184 lines; the oldest a median 0.83 days back). The row is therefore close to a recency
+  baseline; `recency` itself was not run at this budget.
 - 72 of 5,864 chat events are longer than 150 tokens and can never be recalled (skipped, not cut
   short). The issue says "no sleep"; the store budget applies to every condition (README), so this
   run drops the oldest lines instead.
-- Not run: the 8,000 / 2,000 reference in the 2026-11-27 plan, and `recency` at this budget.
+- The 8,000 / 2,000 reference was run on DeepSeek (entry above), not on Haiku. Not run: `recency`
+  at this budget.
 - Intent scores are not reported: the run had no intent labels.
 - List-price estimate from the cost log: `none` $0.57, `rag` $0.63.
 
