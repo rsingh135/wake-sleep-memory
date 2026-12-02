@@ -445,3 +445,42 @@ def test_recall_can_quote_from_the_whole_record_not_only_behind_the_notes_shown(
 
     with pytest.raises(ValueError, match="quote scope"):
         _chat_memory(archive=True, quote_scope="everything")
+
+
+def test_notes_can_be_shown_oldest_first_with_their_dates_within_the_budget() -> None:
+    from datetime import timedelta
+
+    from memory.base import DecisionContext, approx_tokens
+
+    memory, day = _chat_memory(archive=True, dated=True)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="pottery lessons, cat, kettle")
+    out = memory.recall(ctx, 200)
+    notes = [line for line in out.splitlines() if line.startswith("- ")]
+    assert notes == [
+        "- [2023-05-01] The user bought a red kettle",
+        "- [2023-05-02] The user adopted a grey cat",
+        "- [2023-05-03] The user started pottery lessons",
+    ]
+    # The date is part of what the budget pays for.
+    for budget in (8, 14, 30):
+        assert approx_tokens(memory.recall(ctx, budget)) <= budget
+
+
+def test_the_best_notes_can_widen_the_search_of_the_raw_record() -> None:
+    from datetime import datetime
+
+    from memory.cache import Passage, most_relevant
+    from memory.relevance import LexicalRelevance
+
+    day = datetime(2023, 5, 1, 9)
+    kettle = Passage(day, 0, "t", "It cost 40 dollars at the market on Elm Street.")
+    cat = Passage(day, 1, "t", "Miso hates the vacuum cleaner.")
+    ask, note = "Which pet did I adopt?", "The grey cat is called Miso and hates the vacuum"
+    rel = LexicalRelevance()
+    alone = most_relevant(rel, ask, [kettle, cat], 1000)
+    widened = most_relevant(rel, ask, [kettle, cat], 1000, also=[note])
+    # The question alone does not reach the cat's passage at all; the note that matched
+    # the question does, and puts that passage first.
+    assert alone == [kettle]
+    assert widened[0] is cat and len(widened) == 2
+    assert most_relevant(rel, ask, [], 1000, also=[note]) == []

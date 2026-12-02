@@ -56,6 +56,26 @@ class EmbeddingRelevance:
         q, rest = vecs[0], vecs[1:]
         return [max(0.0, float(v @ q)) for v in rest]
 
+    def scores_many(self, queries: Sequence[str], texts: Sequence[str]) -> list[list[float]]:
+        """:meth:`scores` for several queries, embedding the texts once."""
+        if not texts or not queries:
+            return [[] for _ in queries]
+        model = _load(self.model_name)
+        vecs = model.encode([*queries, *texts], normalize_embeddings=True)
+        qs, rest = vecs[: len(queries)], vecs[len(queries) :]
+        return [[max(0.0, float(v @ q)) for v in rest] for q in qs]
+
+
+def scores_many(
+    relevance: Relevance, queries: Sequence[str], texts: Sequence[str]
+) -> list[list[float]]:
+    """One list of scores per query. Uses the scorer's own ``scores_many`` when it has one
+    (an embedding scorer then embeds the texts once), else scores query by query."""
+    many = getattr(relevance, "scores_many", None)
+    if many is not None:
+        return many(queries, texts)
+    return [relevance.scores(query, texts) for query in queries]
+
 
 _LOAD_LOCK = threading.Lock()
 

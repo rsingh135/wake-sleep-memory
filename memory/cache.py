@@ -68,7 +68,7 @@ from harness.llm import LLM
 from memory.base import DecisionContext, Observation, approx_tokens
 from memory.importance import ImportanceConfig, forget, score_importance
 from memory.items import MemoryItem, store_tokens
-from memory.relevance import Relevance
+from memory.relevance import Relevance, scores_many
 from memory.selfedit import SelfEditMemory
 
 # Sort keys: the item with the smallest key is evicted first.
@@ -169,12 +169,25 @@ QUOTE_SCOPES = ("shown", "record")
 
 
 def most_relevant(
-    relevance: Relevance, query: str, candidates: Sequence[Passage], budget_tokens: int
+    relevance: Relevance,
+    query: str,
+    candidates: Sequence[Passage],
+    budget_tokens: int,
+    also: Sequence[str] = (),
 ) -> list[Passage]:
-    """The passages most relevant to ``query`` whose quotes fit the budget, best first."""
+    """The passages most relevant to ``query`` whose quotes fit the budget, best first.
+
+    ``also`` widens the search without another model call: a passage's score is its relevance
+    to the query plus its mean relevance to these texts (the notes recall ranked highest), so
+    a passage about what a matching note says can be found though the question's own words
+    miss it. With embeddings this is searching with the sum of the two vectors, the
+    relevance feedback of classic retrieval."""
     if not candidates:
         return []
-    scores = relevance.scores(query, [p.text for p in candidates])
+    rows = scores_many(relevance, [query, *also], [p.text for p in candidates])
+    scores = rows[0]
+    if also:
+        scores = [s + sum(r[i] for r in rows[1:]) / len(also) for i, s in enumerate(scores)]
     chosen: list[Passage] = []
     spent = 0
     for i in sorted(range(len(candidates)), key=lambda i: -scores[i]):
@@ -211,6 +224,8 @@ class CacheMemory(SelfEditMemory):
         archive: bool = False,
         note_share: float = NOTE_SHARE,
         quote_scope: str = "shown",
+        widen: int = 0,
+        dated: bool = False,
         **selfedit_kwargs: Any,
     ) -> None:
         if policy not in POLICIES:
@@ -235,6 +250,11 @@ class CacheMemory(SelfEditMemory):
             raise ValueError(f"unknown quote scope {quote_scope!r}; one of {QUOTE_SCOPES}")
         self._note_share = note_share
         self._quote_scope = quote_scope
+        # ``widen``: this many of the best-ranked notes also search the raw record (see
+        # :func:`most_relevant`). ``dated``: notes are shown oldest first, each with the
+        # date of the conversations it was written from, as quotes already are.
+        self._widen = widen
+        self._dated = dated
         self.archived: list[MemoryItem] = []
         self.raw: dict[str, list[Passage]] = {}
         self.last_quoted: list[Passage] = []  # raw passages the last recall quoted
@@ -266,6 +286,20 @@ class CacheMemory(SelfEditMemory):
             self.archived.extend(items)
             self.stats["demotions"] += len(items)
 
+    def _span(self, item: MemoryItem) -> tuple[datetime, datetime] | None:
+        """When the conversations a note was written from took place: first and last."""
+        starts = [t for b in item.sources for t in self.batches.get(b, ())]
+        return (min(starts), max(starts)) if starts else None
+
+    def _line(self, item: MemoryItem) -> str:
+        """A note as recall shows it: with its date, or dates, when notes are dated."""
+        span = self._span(item) if self._dated else None
+        if span is None:
+            return item.line
+        first, last = (f"{t:%Y-%m-%d}" for t in span)
+        when = first if first == last else f"{first} to {last}"
+        return f"- [{when}] {item.text}"
+
     def _recall_with_archive(self, ctx: DecisionContext, budget_tokens: int) -> str:
         """Notes from the store and the archive ranked together, then passages of the raw
         record behind the notes shown, ranked against the same query."""
@@ -285,10 +319,11 @@ class CacheMemory(SelfEditMemory):
         def take_notes(limit: int) -> None:
             nonlocal used
             for item in ranked[len(shown) :]:
-                if used + item.tokens > limit:
+                cost = approx_tokens(self._line(item)) + 1
+                if used + cost > limit:
                     break
                 shown.append(item)
-                used += item.tokens
+                used += cost
 
         take_notes(int(budget_tokens * self._note_share))
         if self._quote_scope == "record":
@@ -297,7 +332,8 @@ class CacheMemory(SelfEditMemory):
             batches = {b for item in shown for b in item.sources}
         candidates = [p for b in sorted(batches) for p in self.raw.get(b, [])]
         room = budget_tokens - used - approx_tokens(heading) - 1
-        quoted = most_relevant(self._relevance, query, candidates, room)
+        also = [item.text for item in ranked[: self._widen]]
+        quoted = most_relevant(self._relevance, query, candidates, room, also)
         if quoted:
             used = budget_tokens - room + sum(approx_tokens(p.quote) + 1 for p in quoted)
         take_notes(budget_tokens)
@@ -311,6 +347,9 @@ class CacheMemory(SelfEditMemory):
             self.stats["promotions"] += len(promoted)
             self._changed = True
         lines = self._show(shown, ctx.time)
+        if self._dated:
+            by_date = sorted(shown, key=lambda item: self._span(item) or (ctx.time, ctx.time))
+            lines = "\n".join(self._line(item) for item in by_date)
         self.last_quoted = list(quoted)
         if not quoted:
             return lines

@@ -258,18 +258,35 @@ class ConditionFactory(Protocol):
 
 
 def _memory(
-    policy: str, *, archive: bool = False, dense: bool = False, record: bool = False
+    policy: str,
+    *,
+    archive: bool = False,
+    dense: bool = False,
+    record: bool = False,
+    widen: bool = False,
+    dated: bool = False,
 ) -> ConditionFactory:
     """``dense`` ranks recall by sentence embeddings instead of character overlap. ``record``
-    lets recall quote from the whole raw record, with a quarter of the budget for notes."""
+    lets recall quote from the whole raw record, with a quarter of the budget for notes.
+    ``widen`` lets the three best-ranked notes search the record too. ``dated`` shows notes
+    oldest first with their dates."""
     name = "-".join(
-        ["memory", policy] + ["archive"] * archive + ["dense"] * dense + ["record"] * record
+        ["memory", policy]
+        + ["archive"] * archive
+        + ["dense"] * dense
+        + ["record"] * record
+        + ["widen"] * widen
+        + ["dated"] * dated
     )
     recall: dict[str, object] = {}
     if dense:
         recall["relevance"] = EmbeddingRelevance()
     if record:
         recall |= {"quote_scope": "record", "note_share": 0.25}
+    if widen:
+        recall["widen"] = 3
+    if dated:
+        recall["dated"] = True
 
     def make(llm: LLM, model: str, store_budget: int, effort: str | None = None) -> Condition:
         return MemoryHarness(
@@ -307,6 +324,16 @@ CONDITIONS: dict[str, ConditionFactory] = {
     # from the whole record instead of only the conversations behind the notes shown.
     "memory-lru-archive-dense": _memory("lru", archive=True, dense=True),
     "memory-lru-archive-dense-record": _memory("lru", archive=True, dense=True, record=True),
+    # No-delay additions to recall, alone and together.
+    "memory-lru-archive-dense-record-widen": _memory(
+        "lru", archive=True, dense=True, record=True, widen=True
+    ),
+    "memory-lru-archive-dense-record-dated": _memory(
+        "lru", archive=True, dense=True, record=True, dated=True
+    ),
+    "memory-lru-archive-dense-record-widen-dated": _memory(
+        "lru", archive=True, dense=True, record=True, widen=True, dated=True
+    ),
     # Plain retrieval over the raw history at the same budget: no notes, no model calls.
     "retrieval-lexical": lambda llm, model, store_budget, effort=None: Retrieval(
         "retrieval-lexical", LexicalRelevance()
