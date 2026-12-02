@@ -4,6 +4,137 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-02: memory harness on LongMemEval, Qwen3.6-35B-A3B at `minimal` (dev)
+
+What each part of the harness buys, measured against the no-harness baselines of #37 under
+the same settings. Development only: the held-out 350 questions are untouched.
+
+### Setup
+
+- **Model and settings as in #37:** `Qwen/Qwen3.6-35B-A3B`, `--effort minimal`, answer cap
+  1,024 tokens, Sail `flex` tier. Notes are written by the same model at the same effort.
+- **Budgets:** the answer prompt gets 2,000 tokens of memory (`--history-budget 2000`) and the
+  note store holds 2,000 tokens (`--store-budget 2000`). The whole history is 115k to 130k
+  ruler tokens, so the answer sees under 2% of it.
+- **Questions:** dev split, 150 questions, set `160d15d13ba2`; 138 answerable, 12 abstention.
+- **Judge:** `claude-opus-5-5`, medium effort, Claude Code subagents, as in #37.
+- **Intervals** are 95% bootstrap. **Paired tests** are exact McNemar on the questions where
+  two runs differ, written as gained / lost.
+- **Baselines from #37 on the same questions:** `full` 0.720 [0.647, 0.787], `evidence`
+  (ceiling) 0.827 [0.767, 0.887]. Their per-question grades are not in this checkout, so
+  comparisons with them are unpaired.
+
+### What each addition bought
+
+Each row adds one thing to the row above it, except the two retrieval rows, which have no
+notes and make no model calls.
+
+| Condition | What it is | Accuracy |
+|---|---|---|
+| `memory-lru` | notes only; evicted notes are deleted | 0.400 [0.320, 0.480] |
+| `memory-lru-archive` | evicted notes are demoted to an archive recall still searches; recall quotes the raw conversation behind the notes it shows | 0.600 [0.527, 0.680] |
+| `memory-lru-archive-dense` | recall ranked by sentence embeddings instead of character overlap | 0.760 [0.687, 0.827] |
+| `memory-lru-archive-dense-record` | quotes may come from anywhere in the raw record; notes get a quarter of the recall budget instead of half | **0.780 [0.713, 0.847]** |
+| `retrieval-lexical` | most relevant passages of the whole history, character overlap | 0.440 [0.360, 0.520] |
+| `retrieval-dense` | the same, sentence embeddings | 0.680 [0.607, 0.753] |
+
+| Question type (n) | `memory-lru` | `-archive` | `-archive-dense` | `-archive-dense-record` | `retrieval-dense` | `full` (#37) | `evidence` (#37) |
+|---|---|---|---|---|---|---|---|
+| single-session-user (21) | 0.571 | 0.952 | 1.000 | 1.000 | 1.000 | 0.952 | 1.000 |
+| single-session-assistant (17) | 0.294 | 0.529 | 0.882 | 0.941 | 0.882 | 1.000 | 1.000 |
+| single-session-preference (9) | 0.556 | 0.333 | 0.667 | 0.778 | 0.778 | 0.667 | 0.778 |
+| multi-session (40) | 0.175 | 0.375 | 0.700 | 0.700 | 0.475 | 0.525 | 0.700 |
+| temporal-reasoning (40) | 0.350 | 0.600 | 0.600 | 0.600 | 0.450 | 0.600 | 0.775 |
+| knowledge-update (23) | 0.739 | 0.826 | 0.870 | 0.913 | 0.957 | 0.870 | 0.870 |
+| answerable (138) | 0.355 | 0.565 | 0.746 | 0.761 | 0.667 | 0.710 | 0.819 |
+| abstention (12) | 0.917 | 1.000 | 0.917 | 1.000 | 0.833 | 0.833 | 0.917 |
+
+- **The best harness, on under 2% of the history, scores 6 points above reading all of it**
+  (0.780 against 0.720) and 5 below the evidence ceiling. The intervals overlap and the
+  comparison is unpaired, so this is "at least as good", not "better".
+- **Embedding recall is the largest single step:** best against `memory-lru-archive`, 33
+  gained / 6 lost (p < 0.001).
+- **Notes add to retrieval:** best against `retrieval-dense`, 18 / 3 (p = 0.0015). The gain
+  is in multi-session (0.700 against 0.475) and temporal-reasoning (0.600 against 0.450).
+- **Quoting from the whole record is not separable from quoting behind the shown notes:**
+  7 / 4 (p = 0.55). It is kept because it makes recall independent of which notes exist.
+- **A larger store did not help the lexical version:** `memory-lru-archive` with an 8,000
+  token store scored 0.520 [0.440, 0.600].
+
+### Where the best run loses
+
+Loss trace for `memory-lru-archive-dense-record`, 138 answerable questions:
+
+| Stage | Questions | Correct |
+|---|---|---|
+| evidence never noted | 4 | 2 |
+| noted, not recalled | 6 | 3 |
+| recalled | 128 | 100 |
+
+- Every evidence turn was quoted for 87 questions, of which 72 were answered correctly.
+- 28 questions were lost with the evidence recalled: the model had the material and still
+  answered wrong. This is why the run sits near the `evidence` ceiling.
+- 141 note-writing replies were unusable (see the note-writing entry below).
+
+### Two recall switches that did not help
+
+| Condition | Accuracy | Against best |
+|---|---|---|
+| `…-record-widen`: the three best notes are added to the search query | 0.773 [0.707, 0.840] | 4 / 5 |
+| `…-record-dated`: notes shown oldest first with their dates | 0.767 [0.700, 0.833] | 2 / 4 |
+| `…-record-widen-dated` | 0.753 [0.680, 0.820] | 4 / 8 |
+
+- Widening raised the questions with every evidence turn quoted from 87 to 99 and
+  temporal-reasoning from 0.600 to 0.675, but lost as much elsewhere. Both switches stay in
+  the code, off.
+
+### Forgetting: deletion, policy, and an oracle
+
+Same embeddings, no archive: an evicted note is gone.
+
+| Condition | Accuracy | Evidence noted, then dropped (of 138) |
+|---|---|---|
+| `memory-oldest-dense` | 0.373 [0.300, 0.453] | 86 |
+| `memory-lru-dense` | 0.387 [0.307, 0.467] | 72 |
+| `memory-lru-dense-oracle`: never evicts a note written from an evidence turn | 0.640 [0.560, 0.713] | 0 |
+| `memory-lru-archive-dense-record` (demote, quote the record) | 0.780 [0.713, 0.847] | 0 |
+
+- **The policy does not matter here:** `oldest` against `lru`, 4 / 6 (p = 0.75).
+- **Deleting costs about 25 points that a perfect policy would get back:** oracle against
+  `lru`, 40 / 2 (p < 0.001).
+- **Demotion beats the perfect policy:** best against oracle, 31 / 10 (p = 0.0015). With
+  every needed note kept, notes alone still lose detail: 0.294 on single-session-assistant
+  against 0.941 with quotes.
+- **Better search does not rescue deleted notes:** `memory-lru-dense` against `memory-lru`,
+  5 / 7 (p = 0.77).
+- **Limit.** LongMemEval asks one question after the whole history, so nothing is recalled
+  while the store fills. `lru` therefore orders by when a note was last written or updated, and policies that use recall
+  counts cannot be told apart on this benchmark.
+
+### 500-conversation histories (`--variant m`, first 30 dev questions)
+
+Histories have a median of about 476 sessions and 1.2M ruler tokens, more than four times
+Qwen's context. `full` keeps the newest 260,000 tokens. Set `779d9c00526f`: 29 answerable.
+
+| Condition | Accuracy | Same 30 questions on `s` |
+|---|---|---|
+| `full`, newest 260,000 tokens | 0.167 [0.033, 0.300] | |
+| `retrieval-dense`, 2,000 tokens | 0.600 [0.433, 0.767] | 0.733 |
+| `memory-lru-archive-dense-record`, 2,000 / 2,000 | 0.633 [0.467, 0.800] | 0.800 |
+| `…-record-widen` | 0.600 [0.433, 0.767] | |
+
+- **Once the history no longer fits, both memory conditions beat the model's own context:**
+  harness against `full`, 16 / 2 (p = 0.0013).
+- **Harness and plain retrieval are tied at this size:** 4 / 3. Thirty questions cannot
+  separate them.
+- Loss trace: evidence recalled for 18 of 29 (12 correct), noted but not recalled for 6
+  (1 correct), never noted for 5 (all 5 correct, from record quotes). The store held about
+  29 notes of roughly 630 written per question. 694 note-writing replies were unusable.
+
+### Cost
+
+Qwen bills about $0.06 per million tokens. All runs in this entry together: about $7.
+
 ## 2026-11-30: No-harness baselines, Kimi-K3.1-Pro and DeepSeek-V4.1-Flash, at three reasoning efforts (#38)
 
 ### Setup

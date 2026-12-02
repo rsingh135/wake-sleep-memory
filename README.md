@@ -116,6 +116,9 @@ uv run python -m longmemeval.judge runs/lme-full --variant s
 | `memory-lru-archive`, `memory-oldest-archive` | the same, but evicted notes go to an archive recall can still reach, and recall quotes the raw conversation behind the notes it shows |
 | `memory-lru-archive-dense` | the same, with recall ranked by sentence embeddings instead of character overlap (needs `uv sync --extra embed`) |
 | `memory-lru-archive-dense-record` | the same, but quotes may come from anywhere in the raw record, and notes get a quarter of the recall budget instead of half |
+| `memory-lru-archive-dense-record-widen`, `…-dated`, `…-widen-dated` | two recall switches that did not help: the three best notes widen the search of the record, and notes are shown oldest first with their dates |
+| `memory-lru-dense`, `memory-oldest-dense` | the forgetting study: embedding recall with no archive, so an evicted note is gone |
+| `memory-lru-dense-oracle` | the same, but eviction never takes a note written from an evidence turn: the best any eviction policy could do |
 | `retrieval-lexical`, `retrieval-dense` | plain retrieval at the same budget: the most relevant passages of the whole history, no notes, no model calls |
 
 - `--model` picks the answering model.
