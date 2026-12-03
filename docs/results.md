@@ -58,16 +58,21 @@ these runs was cut off or refused.
 | Condition | DeepSeek | Kimi |
 |---|---|---|
 | `retrieval-dense` | 0.747 [0.673, 0.813] | 0.813 [0.747, 0.873] |
-| `memory-lru-archive-dense-record` | **0.853 [0.793, 0.907]** | not finished |
-| `full` (#43) | 0.760 [0.687, 0.827] | |
-| `evidence` (#43) | 0.873 [0.813, 0.920] | |
+| `memory-lru-archive-dense-record` | **0.853 [0.793, 0.907]** | **0.920 [0.873, 0.960]** |
+| `full` (#43) | 0.760 [0.687, 0.827] | 0.933 [0.893, 0.967] |
+| `evidence` (#43) | 0.873 [0.813, 0.920] | 0.947 [0.907, 0.980] |
 
 - **On DeepSeek the harness beats plain retrieval:** 21 gained / 5 lost (p = 0.0025), with
   multi-session 0.825 against 0.625 and temporal-reasoning 0.825 against 0.575.
-- DeepSeek loss trace: evidence recalled for 128 of 138 answerable questions (112 correct).
+- **On Kimi too:** 19 gained / 3 lost (p < 0.001), with multi-session 0.875 against 0.675 and
+  temporal-reasoning 0.875 against 0.700. Kimi reads the whole history well (`full` 0.933),
+  and the harness on 2,000 tokens is 1.3 points below it, unpaired.
+- Loss traces: evidence recalled for 128 of 138 answerable questions on DeepSeek (112
+  correct) and 129 on Kimi (121 correct). No note-writing reply was unusable on Kimi.
 - **Run-to-run difference:** Ty's run of the same DeepSeek `retrieval-dense` on another
   machine scored 0.720 (#58), 2.7 points below this one.
-- Cost of the DeepSeek pair: about $4, nearly all of it note writing.
+- Cost: about $4 for the DeepSeek pair and about $82 for the Kimi pair, nearly all of it
+  note writing.
 
 
 ## 2026-12-03: the LongMemEval harness on ProAgentBench: no gain
