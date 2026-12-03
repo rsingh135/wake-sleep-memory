@@ -698,3 +698,7 @@ def test_again_condition_lets_the_model_search_twice_more() -> None:
     condition = CONDITIONS[name](Quiet(), "m", 2000, "minimal")
     assert condition.name == name
     assert condition._make_memory()._search_again == 2
+    assert condition._make_memory()._search_relevance is None
+    keyword = CONDITIONS[name + "-keyword"](Quiet(), "m", 2000, "minimal")
+    assert keyword.name == name + "-keyword"
+    assert type(keyword._make_memory()._search_relevance).__name__ == "KeywordRelevance"

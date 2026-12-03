@@ -18,7 +18,7 @@ from harness.llm import LLM
 from longmemeval.loader import Instance, Session
 from memory.base import DecisionContext, approx_tokens
 from memory.cache import CacheMemory, Passage, label_of, most_relevant, passages
-from memory.relevance import EmbeddingRelevance, LexicalRelevance, Relevance
+from memory.relevance import EmbeddingRelevance, KeywordRelevance, LexicalRelevance, Relevance
 from memory.selfedit import SelfEditMemory
 
 SESSIONS_HEADING = "Past conversations (oldest first)"
@@ -287,6 +287,7 @@ def _memory(
     dated: bool = False,
     resolve: bool = False,
     again: bool = False,
+    keyword: bool = False,
     oracle: bool = False,
 ) -> ConditionFactory:
     """``dense`` ranks recall by sentence embeddings instead of character overlap. ``record``
@@ -294,7 +295,9 @@ def _memory(
     ``widen`` lets the three best-ranked notes search the record too. ``dated`` shows notes
     oldest first with their dates. ``resolve`` has the notes work out relative dates ("three
     weeks ago") to a date when they are written. ``again`` shows the model what the first search
-    found and lets it ask for up to two more searches before the recall is put together."""
+    found and lets it ask for up to two more searches before the recall is put together;
+    ``keyword`` ranks those searches by keyword match (BM25) instead of by the measure the
+    question is ranked by."""
     name = "-".join(
         ["memory", policy]
         + ["archive"] * archive
@@ -304,6 +307,7 @@ def _memory(
         + ["dated"] * dated
         + ["resolve"] * resolve
         + ["again"] * again
+        + ["keyword"] * keyword
         + ["oracle"] * oracle
     )
     recall: dict[str, object] = {}
@@ -317,6 +321,8 @@ def _memory(
         recall["dated"] = True
     if again:
         recall["search_again"] = 2
+    if keyword:
+        recall["search_relevance"] = KeywordRelevance()
 
     def make(llm: LLM, model: str, store_budget: int, effort: str | None = None) -> Condition:
         return MemoryHarness(
@@ -363,6 +369,9 @@ CONDITIONS: dict[str, ConditionFactory] = {
     # Recall as a loop: the model sees what the question found and may search twice more.
     "memory-lru-archive-dense-record-again": _memory(
         "lru", archive=True, dense=True, record=True, again=True
+    ),
+    "memory-lru-archive-dense-record-again-keyword": _memory(
+        "lru", archive=True, dense=True, record=True, again=True, keyword=True
     ),
     "memory-lru-dense": _memory("lru", dense=True),
     "memory-oldest-dense": _memory("oldest", dense=True),

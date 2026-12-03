@@ -560,3 +560,44 @@ def test_search_again_finds_what_the_question_alone_missed() -> None:
         text="red kettle cost", model=model, usage=Usage(), stop_reason="max_tokens"
     )
     assert memory.recall(ctx, budget) == plain and memory.failures["search"] == 1
+
+
+def test_keyword_relevance_ranks_by_the_rare_words_of_the_query() -> None:
+    from memory.relevance import KeywordRelevance
+
+    texts = [
+        "The tram ticket in Lisbon costs 3 euros.",
+        "The hotel in Lisbon is near the old town.",
+        "The hotel in Porto is near the river.",
+    ]
+    rel = KeywordRelevance()
+    tram, hotel, porto = rel.scores("Lisbon tram ticket", texts)
+    assert tram > hotel > porto == 0.0 and tram <= 1.0
+    assert rel.scores("zzzz", texts) == [0.0, 0.0, 0.0] and rel.scores("tram", []) == []
+    assert rel.scores_many(["tram", "Porto"], texts)[1][2] > 0
+
+
+def test_further_searches_can_be_ranked_by_keyword() -> None:
+    from datetime import datetime
+
+    from memory.cache import Passage, most_relevant
+    from memory.relevance import KeywordRelevance, LexicalRelevance
+
+    class Never:
+        def scores(self, query, texts):
+            assert query == "question", "the further search is not ranked by this measure"
+            return [0.0 for _ in texts]
+
+    at = datetime(2023, 5, 1, 9)
+    kettle = Passage(at, 0, "", "The red kettle cost 40 dollars at the market.")
+    cat = Passage(at, 1, "", "Miso the grey cat hates the vacuum cleaner.")
+    found = most_relevant(
+        Never(),
+        "question",
+        [kettle, cat],
+        1000,
+        searches=["Miso"],
+        search_relevance=KeywordRelevance(),
+    )
+    assert found == [cat]
+    assert most_relevant(LexicalRelevance(), "kettle", [kettle, cat], 1000)[0] is kettle

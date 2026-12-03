@@ -188,6 +188,7 @@ def most_relevant(
     budget_tokens: int,
     also: Sequence[str] = (),
     searches: Sequence[str] = (),
+    search_relevance: Relevance | None = None,
 ) -> list[Passage]:
     """The passages most relevant to ``query`` whose quotes fit the budget, best first.
 
@@ -200,14 +201,20 @@ def most_relevant(
     ``searches`` are further queries, each searched on its own: the query and each of them
     take turns picking their next best passage, so a search for one part of the question is
     not crowded out by the passages that match the question as a whole. A search stops at its
-    first passage that has no relevance or does not fit."""
+    first passage that has no relevance or does not fit. ``search_relevance`` ranks the
+    further searches by another measure than the query's, a keyword search for one."""
     if not candidates:
         return []
-    queries = [query, *searches]
-    rows = scores_many(relevance, [*queries, *also], [p.text for p in candidates])
-    widened = rows[len(queries) :]
+    texts = [p.text for p in candidates]
+    if search_relevance is None or not searches:
+        rows = scores_many(relevance, [query, *searches, *also], texts)
+        asked, widened = rows[: 1 + len(searches)], rows[1 + len(searches) :]
+    else:
+        rows = scores_many(relevance, [query, *also], texts)
+        asked = [rows[0], *scores_many(search_relevance, searches, texts)]
+        widened = rows[1:]
     ranked: list[list[int]] = []
-    for scores in rows[: len(queries)]:
+    for scores in asked:
         if also:
             scores = [s + sum(r[i] for r in widened) / len(also) for i, s in enumerate(scores)]
         order = sorted(range(len(candidates)), key=lambda i, scores=scores: -scores[i])
@@ -273,6 +280,7 @@ class CacheMemory(SelfEditMemory):
         widen: int = 0,
         dated: bool = False,
         search_again: int = 0,
+        search_relevance: Relevance | None = None,
         **selfedit_kwargs: Any,
     ) -> None:
         if policy not in POLICIES:
@@ -305,7 +313,10 @@ class CacheMemory(SelfEditMemory):
         # ``search_again``: after the first search the model is shown what it found and may
         # ask for up to this many further searches, for what the question needs and the first
         # search missed. One more model call per recall; the recall keeps its budget.
+        # ``search_relevance`` ranks those further searches, when they should be ranked by
+        # another measure than the question is (a keyword search of the model's own words).
         self._search_again = search_again
+        self._search_relevance = search_relevance
         # For studies only: notes this marks are evicted last, whatever the policy. An oracle
         # that knows which notes a later question needs gives the most any policy could keep.
         self.protect: Callable[[MemoryItem], bool] | None = None
@@ -388,7 +399,12 @@ class CacheMemory(SelfEditMemory):
         ``searches`` taking turns with it. Changes nothing: what is shown is counted, and
         promoted, by the recall."""
         pool = [*self.items, *self.archived]
-        rows = scores_many(self._relevance, [query, *searches], [item.text for item in pool])
+        texts = [item.text for item in pool]
+        by = self._search_relevance
+        if by is None or not searches:
+            rows = scores_many(self._relevance, [query, *searches], texts)
+        else:
+            rows = [self._relevance.scores(query, texts), *scores_many(by, searches, texts)]
         orders = [sorted(range(len(pool)), key=lambda i, row=row: -row[i]) for row in rows]
         ranked = [pool[i] for i in _in_turns(orders)]
 
@@ -412,7 +428,7 @@ class CacheMemory(SelfEditMemory):
         candidates = [p for b in sorted(batches) for p in self.raw.get(b, [])]
         room = budget_tokens - used - approx_tokens(QUOTES_HEADING) - 1
         also = [item.text for item in ranked[: self._widen]]
-        quoted = most_relevant(self._relevance, query, candidates, room, also, searches)
+        quoted = most_relevant(self._relevance, query, candidates, room, also, searches, by)
         if quoted:
             used = budget_tokens - room + sum(approx_tokens(p.quote) + 1 for p in quoted)
         take_notes(budget_tokens)

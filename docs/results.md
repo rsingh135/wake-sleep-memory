@@ -131,6 +131,31 @@ Qwen's context. `full` keeps the newest 260,000 tokens. Set `779d9c00526f`: 29 a
   (1 correct), never noted for 5 (all 5 correct, from record quotes). The store held about
   29 notes of roughly 630 written per question. 694 note-writing replies were unusable.
 
+### 500-conversation histories, all 150 dev questions
+
+The same two conditions on every dev question (set `160d15d13ba2`), after the note-writing
+fix below. Recall budget 2,000 tokens, store budget 2,000.
+
+| Type (n) | `retrieval-dense` | `memory-lru-archive-dense-record` | Harness on `s` |
+|---|---|---|---|
+| single-session-user (21) | 0.762 | 0.905 | 1.000 |
+| single-session-assistant (17) | 0.824 | 0.765 | 0.941 |
+| single-session-preference (9) | 0.556 | 0.667 | 0.778 |
+| multi-session (40) | 0.450 | 0.500 | 0.700 |
+| temporal-reasoning (40) | 0.325 | 0.525 | 0.600 |
+| knowledge-update (23) | 0.870 | 0.826 | 0.913 |
+| overall (150) | 0.573 [0.493, 0.653] | 0.653 [0.573, 0.727] | 0.780 [0.713, 0.847] |
+
+- **The harness beats plain retrieval at this size too:** 20 / 8 (p = 0.036). On `s` the
+  same pair is 18 / 3 (p = 0.0015). Half of the gains (10 of 20) are temporal-reasoning.
+- **Ten times the history costs both about the same:** retrieval drops 0.680 to 0.573, the
+  harness 0.780 to 0.653.
+- **Recall is now where the harness loses.** Evidence was recalled for 97 questions (70
+  correct) and kept but not recalled for 41 (17 correct); on `s` those were 131 and 7. No
+  question lost its evidence at note-writing or eviction. The store held a median of 28
+  notes with 627 in the archive; 1 note-writing reply was unusable.
+- Cost: about $26 for the harness run (most of it note-writing), cents for retrieval.
+
 ### Note-writing replies that could not be read
 
 - **Cause.** 141 note-writing replies were unusable in the best run (about 1 per question)
@@ -161,7 +186,7 @@ date a relative mention works out to.
 - Temporal-reasoning did not move (3 gained / 3 lost). Not adopted; the condition stays for
   the record.
 
-### Searching again after seeing the first search: no gain
+### Searching again after seeing the first search: more evidence, no gain
 
 Recall is one search with the question. `…-record-again` makes it a loop of two: the model is
 shown what the question found and may write up to two more searches for what is missing (or
@@ -172,16 +197,26 @@ keeps its 2,000 tokens; the cost is one more model call per question.
 |---|---|---|---|---|
 | `memory-lru-archive-dense-record` | 0.780 [0.713, 0.847] | 0.700 | 0.600 | |
 | `memory-lru-archive-dense-record-again` | 0.747 [0.673, 0.813] | 0.600 | 0.550 | 3 / 8 (p = 0.23) |
+| `memory-lru-archive-dense-record-again-keyword` | 0.760 [0.693, 0.827] | 0.600 | 0.625 | 5 / 8 (p = 0.58) |
+
+`…-again-keyword` ranks the further searches by keyword match (BM25 over whole words)
+instead of by embeddings; the question itself is still ranked by embeddings.
 
 - The model asked for further searches on 78 of 150 questions and said nothing was missing
-  on 72. On the 78, accuracy went from 0.654 to 0.603.
-- The further searches found no more evidence: on those 78 questions the recall quoted 91 of
-  154 evidence turns, against 93 with the question alone. They only moved budget away from
-  the passages the question itself ranked highest.
-- One of the 8 losses is the grader, not the method: the answer was word for word the same
-  as in the best run and was graded differently (1 of 87 identical answers).
-- Not adopted at `minimal`; the condition stays for the record. Not tried at a higher effort
-  or with a stronger model, where others report that search loops pay off.
+  on 72, in both runs.
+- **Ranked by embeddings, the further searches found no more evidence:** on those 78
+  questions the recall quoted 91 of 154 evidence turns, against 93 with the question alone.
+  They only moved budget away from the passages the question itself ranked highest.
+- **Ranked by keyword, they found more evidence, and accuracy still did not rise:** 114 of
+  154 evidence turns quoted, and every evidence turn quoted for 55 of the 78 questions
+  against 41. Accuracy on the 78 was 0.615 against 0.654. With the evidence in front of it,
+  the model at `minimal` still gets the multi-session and temporal questions wrong: on `s`
+  the limit is answering, not recall.
+- One loss of the embeddings run is the grader, not the method: the answer was word for word
+  the same as in the best run and was graded differently (1 of 87 identical answers; 0 of 89
+  in the keyword run).
+- Neither is adopted at `minimal` on `s`; the conditions stay for the record. Not tried at a
+  higher effort or with a stronger model, where others report that search loops pay off.
 
 ### The same harness at effort `medium`
 
