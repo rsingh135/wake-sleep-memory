@@ -215,8 +215,22 @@ instead of by embeddings; the question itself is still ranked by embeddings.
 - One loss of the embeddings run is the grader, not the method: the answer was word for word
   the same as in the best run and was graded differently (1 of 87 identical answers; 0 of 89
   in the keyword run).
-- Neither is adopted at `minimal` on `s`; the conditions stay for the record. Not tried at a
-  higher effort or with a stronger model, where others report that search loops pay off.
+- **At effort `medium` the keyword loop changes nothing:** 0.807 [0.747, 0.867] against the
+  harness's 0.813 at `medium`, 2 / 3. The model asked for further searches on 39 questions
+  instead of 78, and they added little evidence (36 of 66 evidence turns quoted, against
+  33). No identical answer was graded differently (0 of 112).
+- **On the 500-conversation histories the keyword loop is ahead, not significantly:** 0.680
+  [0.607, 0.753] against the harness's 0.653, paired 12 gained / 8 lost (p = 0.50);
+  multi-session 0.625 against 0.500, temporal-reasoning 0.525 both, single-session-preference
+  0.444 against 0.667 (n = 9). The model asked for further searches on 99 of 150 questions.
+  On those the recall quoted 114 of 190 evidence turns against 79, and every evidence turn
+  for 47 of 92 questions against 30; accuracy on the 99 was 0.596 against 0.556. No
+  identical answer was graded differently (0 of 59). One run; 150 questions cannot tell a
+  gain of this size from none.
+- Neither is adopted; the conditions stay for the record. The keyword loop reliably finds
+  more evidence at both history sizes; whether that turns into accuracy on long histories
+  needs more questions than the dev split has. Not tried with a stronger model, where others
+  report that search loops pay off.
 
 ### The same harness at effort `medium`
 
