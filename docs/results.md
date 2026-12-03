@@ -67,7 +67,7 @@ these runs was cut off or refused.
 - DeepSeek loss trace: evidence recalled for 128 of 138 answerable questions (112 correct).
 - **Run-to-run difference:** Ty's run of the same DeepSeek `retrieval-dense` on another
   machine scored 0.720 (#58), 2.7 points below this one.
-- Cost of the DeepSeek pair: about $6.
+- Cost of the DeepSeek pair: about $4, nearly all of it note writing.
 
 
 ## 2026-12-03: the LongMemEval harness on ProAgentBench: no gain
