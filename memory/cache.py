@@ -281,6 +281,7 @@ class CacheMemory(SelfEditMemory):
         dated: bool = False,
         search_again: int = 0,
         search_relevance: Relevance | None = None,
+        quotes_heading: str = QUOTES_HEADING,
         **selfedit_kwargs: Any,
     ) -> None:
         if policy not in POLICIES:
@@ -317,6 +318,8 @@ class CacheMemory(SelfEditMemory):
         # another measure than the question is (a keyword search of the model's own words).
         self._search_again = search_again
         self._search_relevance = search_relevance
+        # The line recall puts above its quotes; it should name what the record is made of.
+        self._quotes_heading = quotes_heading
         # For studies only: notes this marks are evicted last, whatever the policy. An oracle
         # that knows which notes a later question needs gives the most any policy could keep.
         self.protect: Callable[[MemoryItem], bool] | None = None
@@ -426,7 +429,7 @@ class CacheMemory(SelfEditMemory):
         else:
             batches = {b for item in shown for b in item.sources}
         candidates = [p for b in sorted(batches) for p in self.raw.get(b, [])]
-        room = budget_tokens - used - approx_tokens(QUOTES_HEADING) - 1
+        room = budget_tokens - used - approx_tokens(self._quotes_heading) - 1
         also = [item.text for item in ranked[: self._widen]]
         quoted = most_relevant(self._relevance, query, candidates, room, also, searches, by)
         if quoted:
@@ -443,7 +446,7 @@ class CacheMemory(SelfEditMemory):
         if not quoted:
             return lines
         said = sorted(quoted, key=lambda p: (p.start, p.index))
-        return "\n".join([lines, QUOTES_HEADING, *(p.quote for p in said)])
+        return "\n".join([lines, self._quotes_heading, *(p.quote for p in said)])
 
     def _ask_what_is_missing(self, query: str, found: str) -> list[str]:
         """Further searches the model asks for after seeing what the first one found."""

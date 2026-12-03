@@ -4,6 +4,36 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-03: the LongMemEval harness on ProAgentBench: no gain
+
+`evict-lru-archive-dense-record` is the LongMemEval harness wired into the ProAgentBench
+registry: `evict-lru` plus the archive, embedding recall, and quotes from the raw activity
+record with a quarter of the recall for notes. Same settings as the 2026-11-28 runs it is
+compared with: decision set `2082d12d8b8f` (1,994 decisions, 7 users), store 400 / recall
+150, Haiku 5.5 decisions, prompt `evidence`. One run. Paired differences are harness minus
+baseline with 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero.
+
+| Against | Decisions | AUROC | Accuracy | False alarm |
+|---|---|---|---|---|
+| `evict-lru` | all (1,994) | +0.008 [-0.011, +0.028] | +0.004 [-0.018, +0.028] | -0.010 [-0.040, +0.021] |
+| `evict-lru` | fresh (733) | -0.011 [-0.050, +0.028] | +0.015 [-0.022, +0.050] | -0.042 [-0.086, +0.006] |
+| `evict-lru` | in-window (1,261) | +0.002 [-0.022, +0.025] | -0.002 [-0.029, +0.028] | +0.022 [-0.024, +0.068] |
+| `none` | all (1,994) | +0.003 [-0.014, +0.019] | **-0.020 [-0.039, -0.001]** | **-0.042 [-0.070, -0.014]** |
+| `none` | fresh (733) | +0.019 [-0.012, +0.054] | +0.005 [-0.023, +0.037] | -0.024 [-0.060, +0.012] |
+| `none` | in-window (1,261) | -0.002 [-0.024, +0.021] | **-0.034 [-0.059, -0.010]** | **-0.061 [-0.099, -0.019]** |
+
+- **The additions that took LongMemEval from 0.400 to 0.780 change nothing here:** against
+  `evict-lru` no difference on any reading. Harness AUROC 0.620, accuracy 0.583.
+- **Against no memory it ranks no better and says yes less often:** AUROC is unchanged;
+  accuracy and false alarms both fall because fewer decisions are answered yes (0.416 of
+  decisions).
+- **Limit: the budget.** At 150 recall tokens the harness shows one or two notes and two or
+  three quoted activity lines (133 tokens per decision). It was run at 400 / 150 to pair
+  with the existing runs; it has not been run at the 2,000 / 2,000 used on LongMemEval.
+- The store went over budget at 66 of 96 sleeps (7 of 7 users); 848 notes were demoted.
+- Cost: about $0.90 (decisions $0.62).
+
+
 ## 2026-12-02: memory harness on LongMemEval, Qwen3.6-35B-A3B at `minimal` (dev)
 
 What each part of the harness buys, measured against the no-harness baselines of #37 under

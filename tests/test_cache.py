@@ -111,6 +111,9 @@ def test_registry_and_unknown_policy() -> None:
             assert factory("u", llm).name == name
     assert CONDITIONS["evict-scored"]("u", llm).config.w_recall == 1.0
     assert CONDITIONS["evict-scored-no-recall"]("u", llm).config.w_recall == 0.0
+    harness = CONDITIONS["evict-lru-archive-dense-record"]("u", llm)
+    assert harness._archive and harness._quote_scope == "record"
+    assert "activity" in harness._quotes_heading
     with pytest.raises(ValueError, match="unknown eviction policy"):
         CacheMemory(llm, policy="random")
 
