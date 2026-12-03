@@ -4,6 +4,72 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-03: the harness on the held-out 350 questions, and on DeepSeek (#51, #58)
+
+### Held-out split: the harness beats plain retrieval and the whole history
+
+The method was fixed as `memory-lru-archive-dense-record` before these runs and not changed
+after. Held-out split, 350 questions, set `4bdebd0c6aa9`, variant `s`, Qwen3.6-35B-A3B at
+`minimal`, `--history-budget 2000 --store-budget 2000`, same Opus 5.5 judge. Each question was
+answered once per condition. `full` and `evidence` are the #37 held-out runs; their
+per-question grades were shared by Ty, so every comparison is paired on the same 350.
+
+| Condition | Accuracy [95% CI] |
+|---|---|
+| `retrieval-dense` | 0.671 [0.620, 0.723] |
+| `full` (#37) | 0.709 [0.660, 0.754] |
+| `memory-lru-archive-dense-record` | **0.803 [0.760, 0.843]** |
+| `evidence` (#37) | 0.840 [0.800, 0.877] |
+
+| Question type (n) | `retrieval-dense` | `full` | harness | `evidence` |
+|---|---|---|---|---|
+| single-session-user (49) | 0.939 | 0.857 | 0.959 | 0.980 |
+| single-session-assistant (39) | 0.923 | 1.000 | 0.974 | 1.000 |
+| single-session-preference (21) | 0.524 | 0.381 | 0.762 | 0.810 |
+| multi-session (93) | 0.538 | 0.613 | 0.677 | 0.710 |
+| temporal-reasoning (93) | 0.538 | 0.720 | 0.796 | 0.806 |
+| knowledge-update (55) | 0.764 | 0.636 | 0.782 | 0.891 |
+| answerable (332) | 0.657 | 0.705 | 0.798 | 0.840 |
+| abstention (18) | 0.944 | 0.778 | 0.889 | 0.833 |
+
+| Harness against | Gained / lost | Exact McNemar p |
+|---|---|---|
+| `retrieval-dense` | 66 / 20 | < 0.001 |
+| `full` | 59 / 26 | < 0.001 |
+| `evidence` | 24 / 37 | 0.12 |
+
+- **The dev result holds on questions the method was not chosen on, and is larger:** 13 points
+  over plain retrieval (dev: 10) and 9 over reading the whole history (dev: 6, unpaired).
+- **It is not distinguishable from the evidence ceiling** (3.7 points below, p = 0.12).
+- **Loss trace (332 answerable):** evidence recalled for 318 (257 correct), kept but not
+  recalled for 13, noted then dropped for 1. With the evidence recalled, 61 are still wrong.
+- 2 of 350 harness answers reached the 1,024-token cap; 1 note-writing reply was unusable.
+  No identical answer was graded differently between the harness and `retrieval-dense` (0
+  of 67).
+- Cost of the two new runs: about $6.
+
+### DeepSeek-V4.1-Flash and Kimi-K3.1-Pro, dev 150
+
+Same harness, `minimal`, dev split (set `160d15d13ba2`), variant `s`, 2,000 / 2,000, Sail
+tier `asap`, same judge, run with `longmemeval.run` (1,024-token answer cap). `full` and
+`evidence` are the #43 rows, which were run uncapped; they are unpaired here. No answer in
+these runs was cut off or refused.
+
+| Condition | DeepSeek | Kimi |
+|---|---|---|
+| `retrieval-dense` | 0.747 [0.673, 0.813] | 0.813 [0.747, 0.873] |
+| `memory-lru-archive-dense-record` | **0.853 [0.793, 0.907]** | not finished |
+| `full` (#43) | 0.760 [0.687, 0.827] | |
+| `evidence` (#43) | 0.873 [0.813, 0.920] | |
+
+- **On DeepSeek the harness beats plain retrieval:** 21 gained / 5 lost (p = 0.0025), with
+  multi-session 0.825 against 0.625 and temporal-reasoning 0.825 against 0.575.
+- DeepSeek loss trace: evidence recalled for 128 of 138 answerable questions (112 correct).
+- **Run-to-run difference:** Ty's run of the same DeepSeek `retrieval-dense` on another
+  machine scored 0.720 (#58), 2.7 points below this one.
+- Cost of the DeepSeek pair: about $6.
+
+
 ## 2026-12-03: the LongMemEval harness on ProAgentBench: no gain
 
 `evict-lru-archive-dense-record` is the LongMemEval harness wired into the ProAgentBench
@@ -37,7 +103,7 @@ baseline with 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero.
 ## 2026-12-02: memory harness on LongMemEval, Qwen3.6-35B-A3B at `minimal` (dev)
 
 What each part of the harness buys, measured against the no-harness baselines of #37 under
-the same settings. Development only: the held-out 350 questions are untouched.
+the same settings. Development only; the held-out 350 questions were run afterwards (entry of 2026-12-03).
 
 ### Setup
 
