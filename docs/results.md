@@ -161,6 +161,28 @@ date a relative mention works out to.
 - Temporal-reasoning did not move (3 gained / 3 lost). Not adopted; the condition stays for
   the record.
 
+### Searching again after seeing the first search: no gain
+
+Recall is one search with the question. `…-record-again` makes it a loop of two: the model is
+shown what the question found and may write up to two more searches for what is missing (or
+`NONE`); the question and each further search then take turns picking passages. The recall
+keeps its 2,000 tokens; the cost is one more model call per question.
+
+| Condition | Accuracy | multi-session | temporal-reasoning | Against best |
+|---|---|---|---|---|
+| `memory-lru-archive-dense-record` | 0.780 [0.713, 0.847] | 0.700 | 0.600 | |
+| `memory-lru-archive-dense-record-again` | 0.747 [0.673, 0.813] | 0.600 | 0.550 | 3 / 8 (p = 0.23) |
+
+- The model asked for further searches on 78 of 150 questions and said nothing was missing
+  on 72. On the 78, accuracy went from 0.654 to 0.603.
+- The further searches found no more evidence: on those 78 questions the recall quoted 91 of
+  154 evidence turns, against 93 with the question alone. They only moved budget away from
+  the passages the question itself ranked highest.
+- One of the 8 losses is the grader, not the method: the answer was word for word the same
+  as in the best run and was graded differently (1 of 87 identical answers).
+- Not adopted at `minimal`; the condition stays for the record. Not tried at a higher effort
+  or with a stronger model, where others report that search loops pay off.
+
 ### The same harness at effort `medium`
 
 One run of `memory-lru-archive-dense-record` (with the note-writing fix) at `--effort medium`,

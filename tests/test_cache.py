@@ -484,3 +484,79 @@ def test_the_best_notes_can_widen_the_search_of_the_raw_record() -> None:
     assert alone == [kettle]
     assert widened[0] is cat and len(widened) == 2
     assert most_relevant(rel, ask, [], 1000, also=[note]) == []
+
+
+def test_further_searches_take_turns_with_the_question() -> None:
+    from datetime import datetime
+
+    from memory.base import approx_tokens
+    from memory.cache import Passage, most_relevant
+    from memory.relevance import LexicalRelevance
+
+    at = datetime(2023, 5, 1, 9)
+    kettle = Passage(at, 0, "", "The red kettle cost 40 dollars at the market.")
+    kettles = Passage(at, 1, "", "The red kettle from the market whistles.")
+    cat = Passage(at, 2, "", "Miso the grey cat hates the vacuum cleaner.")
+    rel, ask = LexicalRelevance(), "What did the red kettle from the market cost?"
+    room = 2 * max(approx_tokens(p.quote) + 1 for p in (kettle, kettles, cat))
+    alone = most_relevant(rel, ask, [kettle, kettles, cat], room)
+    assert cat not in alone and len(alone) == 2
+    # The second search gets the second pick, ahead of the question's second-best passage.
+    both = most_relevant(rel, ask, [kettle, kettles, cat], room, searches=["grey cat Miso"])
+    assert both[1] is cat and len(both) == 2
+    # A search that matches nothing takes no turn and costs nothing.
+    assert most_relevant(rel, ask, [kettle, kettles, cat], room, searches=["zzzz"]) == alone
+
+
+def test_search_replies_are_read_one_query_per_line() -> None:
+    from memory.cache import _searches
+
+    assert _searches("NONE", 2) == [] and _searches(" none.\n", 2) == []
+    assert _searches('1. kettle price\n- "cat name"\n* third', 2) == ["kettle price", "cat name"]
+    assert _searches("kettle\n\nkettle\n", 2) == ["kettle"]
+
+
+def test_search_again_finds_what_the_question_alone_missed() -> None:
+    from datetime import timedelta
+
+    from harness.llm import Completion, Usage
+    from memory.base import DecisionContext, approx_tokens
+
+    asked: list[str] = []
+
+    def reply(text: str):
+        def complete(*, model, prompt, tag, **_):
+            asked.append(prompt)
+            assert tag == "recall_search"
+            return Completion(text=text, model=model, usage=Usage())
+
+        return complete
+
+    question = "What does the pottery teacher's studio look out on, and what did the kettle cost?"
+    kw = {"archive": True, "quote_scope": "record", "note_share": 0.25}
+    budget = 70  # room for two quotes: the question alone spends the second on the cat
+
+    memory, day = _chat_memory(**kw)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query=question)
+    plain = memory.recall(ctx, budget)
+    assert "by the river" in plain and "40 dollars" not in plain
+
+    memory, day = _chat_memory(**kw, search_again=2)
+    memory._llm.complete = reply("red kettle cost dollars market")
+    out = memory.recall(ctx, budget)
+    assert "by the river" in out and "40 dollars" in out and approx_tokens(out) <= budget
+    assert question in asked[0] and "by the river" in asked[0]  # it saw the first search
+    assert memory.stats["further_searches"] == 1
+    assert [p.text for p in memory.last_quoted if "40 dollars" in p.text]
+
+    # Nothing missing: the recall is the plain one, for one more call.
+    memory, day = _chat_memory(**kw, search_again=2)
+    memory._llm.complete = reply("NONE")
+    assert memory.recall(ctx, budget) == plain and memory.stats["further_searches"] == 0
+
+    # A cut-off reply is counted and the first search stands.
+    memory, day = _chat_memory(**kw, search_again=2)
+    memory._llm.complete = lambda *, model, **_: Completion(
+        text="red kettle cost", model=model, usage=Usage(), stop_reason="max_tokens"
+    )
+    assert memory.recall(ctx, budget) == plain and memory.failures["search"] == 1

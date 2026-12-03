@@ -69,7 +69,7 @@ from memory.base import DecisionContext, Observation, approx_tokens
 from memory.importance import ImportanceConfig, forget, score_importance
 from memory.items import MemoryItem, store_tokens
 from memory.relevance import Relevance, scores_many
-from memory.selfedit import SelfEditMemory
+from memory.selfedit import SelfEditMemory, _finished
 
 # Sort keys: the item with the smallest key is evicted first.
 EvictionKey = Callable[[MemoryItem], Any]
@@ -166,6 +166,19 @@ def passages(text: str, limit: int = PASSAGE_TOKENS) -> list[str]:
 
 
 QUOTE_SCOPES = ("shown", "record")
+QUOTES_HEADING = "From the conversations those notes were written from:"
+
+
+def _in_turns(orders: Sequence[Sequence[int]]) -> list[int]:
+    """One ranking from several: the best of each in turn, then the second best of each."""
+    merged: list[int] = []
+    seen: set[int] = set()
+    for rank in range(max((len(order) for order in orders), default=0)):
+        for order in orders:
+            if rank < len(order) and order[rank] not in seen:
+                seen.add(order[rank])
+                merged.append(order[rank])
+    return merged
 
 
 def most_relevant(
@@ -174,6 +187,7 @@ def most_relevant(
     candidates: Sequence[Passage],
     budget_tokens: int,
     also: Sequence[str] = (),
+    searches: Sequence[str] = (),
 ) -> list[Passage]:
     """The passages most relevant to ``query`` whose quotes fit the budget, best first.
 
@@ -181,22 +195,54 @@ def most_relevant(
     to the query plus its mean relevance to these texts (the notes recall ranked highest), so
     a passage about what a matching note says can be found though the question's own words
     miss it. With embeddings this is searching with the sum of the two vectors, the
-    relevance feedback of classic retrieval."""
+    relevance feedback of classic retrieval.
+
+    ``searches`` are further queries, each searched on its own: the query and each of them
+    take turns picking their next best passage, so a search for one part of the question is
+    not crowded out by the passages that match the question as a whole. A search stops at its
+    first passage that has no relevance or does not fit."""
     if not candidates:
         return []
-    rows = scores_many(relevance, [query, *also], [p.text for p in candidates])
-    scores = rows[0]
-    if also:
-        scores = [s + sum(r[i] for r in rows[1:]) / len(also) for i, s in enumerate(scores)]
+    queries = [query, *searches]
+    rows = scores_many(relevance, [*queries, *also], [p.text for p in candidates])
+    widened = rows[len(queries) :]
+    ranked: list[list[int]] = []
+    for scores in rows[: len(queries)]:
+        if also:
+            scores = [s + sum(r[i] for r in widened) / len(also) for i, s in enumerate(scores)]
+        order = sorted(range(len(candidates)), key=lambda i, scores=scores: -scores[i])
+        ranked.append([i for i in order if scores[i] > 0])
     chosen: list[Passage] = []
+    taken: set[int] = set()
     spent = 0
-    for i in sorted(range(len(candidates)), key=lambda i: -scores[i]):
-        cost = approx_tokens(candidates[i].quote) + 1
-        if scores[i] <= 0 or spent + cost > budget_tokens:
-            break
-        chosen.append(candidates[i])
-        spent += cost
+    open_ = [iter(order) for order in ranked]
+    while open_:
+        for search in list(open_):
+            i = next((i for i in search if i not in taken), None)
+            cost = approx_tokens(candidates[i].quote) + 1 if i is not None else 0
+            if i is None or spent + cost > budget_tokens:
+                open_.remove(search)
+                continue
+            taken.add(i)
+            chosen.append(candidates[i])
+            spent += cost
     return chosen
+
+
+SEARCH_SYSTEM = (
+    "You search an assistant's memory for what it needs to answer a question: the notes it "
+    "wrote and quotes from the record they were written from. You do not answer the question."
+)
+
+
+def _searches(text: str, limit: int) -> list[str]:
+    """The search queries in a reply: one per line, without list marks; none for NONE."""
+    found: list[str] = []
+    for line in text.splitlines():
+        query = re.sub(r"^\s*(?:[-*•]+|\d+[.)])\s*", "", line).strip().strip("\"'`").strip()
+        if query and query.upper().rstrip(".") != "NONE" and query not in found:
+            found.append(query)
+    return found[:limit]
 
 
 @dataclass
@@ -226,6 +272,7 @@ class CacheMemory(SelfEditMemory):
         quote_scope: str = "shown",
         widen: int = 0,
         dated: bool = False,
+        search_again: int = 0,
         **selfedit_kwargs: Any,
     ) -> None:
         if policy not in POLICIES:
@@ -255,6 +302,10 @@ class CacheMemory(SelfEditMemory):
         # date of the conversations it was written from, as quotes already are.
         self._widen = widen
         self._dated = dated
+        # ``search_again``: after the first search the model is shown what it found and may
+        # ask for up to this many further searches, for what the question needs and the first
+        # search missed. One more model call per recall; the recall keeps its budget.
+        self._search_again = search_again
         # For studies only: notes this marks are evicted last, whatever the policy. An oracle
         # that knows which notes a later question needs gives the most any policy could keep.
         self.protect: Callable[[MemoryItem], bool] | None = None
@@ -307,15 +358,40 @@ class CacheMemory(SelfEditMemory):
         """Notes from the store and the archive ranked together, then passages of the raw
         record behind the notes shown, ranked against the same query."""
         query = ctx.query_text
-        pool = [*self.items, *self.archived]
         self.last_quoted = []
-        if not pool:
+        if not self.items and not self.archived:
             self.last_shown = []
             return ""
-        scores = self._relevance.scores(query, [item.text for item in pool])
-        ranked = [pool[i] for i in sorted(range(len(pool)), key=lambda i: -scores[i])]
+        shown, quoted = self._search(query, (), budget_tokens)
+        if self._search_again:
+            found = self._found(shown, quoted, ctx.time)
+            searches = self._ask_what_is_missing(query, found)
+            if searches:
+                shown, quoted = self._search(query, searches, budget_tokens)
 
-        heading = "From the conversations those notes were written from:"
+        archived_ids = {item.id for item in self.archived}
+        promoted = [item for item in shown if item.id in archived_ids]
+        if promoted:
+            promoted_ids = {item.id for item in promoted}
+            self.archived = [item for item in self.archived if item.id not in promoted_ids]
+            self.items.extend(promoted)
+            self.stats["promotions"] += len(promoted)
+            self._changed = True
+        self._show(shown, ctx.time)
+        self.last_quoted = list(quoted)
+        return self._found(shown, quoted, ctx.time)
+
+    def _search(
+        self, query: str, searches: Sequence[str], budget_tokens: int
+    ) -> tuple[list[MemoryItem], list[Passage]]:
+        """The notes and the raw passages a recall would show for ``query``, and for further
+        ``searches`` taking turns with it. Changes nothing: what is shown is counted, and
+        promoted, by the recall."""
+        pool = [*self.items, *self.archived]
+        rows = scores_many(self._relevance, [query, *searches], [item.text for item in pool])
+        orders = [sorted(range(len(pool)), key=lambda i, row=row: -row[i]) for row in rows]
+        ranked = [pool[i] for i in _in_turns(orders)]
+
         shown: list[MemoryItem] = []
         used = 0
 
@@ -334,30 +410,53 @@ class CacheMemory(SelfEditMemory):
         else:
             batches = {b for item in shown for b in item.sources}
         candidates = [p for b in sorted(batches) for p in self.raw.get(b, [])]
-        room = budget_tokens - used - approx_tokens(heading) - 1
+        room = budget_tokens - used - approx_tokens(QUOTES_HEADING) - 1
         also = [item.text for item in ranked[: self._widen]]
-        quoted = most_relevant(self._relevance, query, candidates, room, also)
+        quoted = most_relevant(self._relevance, query, candidates, room, also, searches)
         if quoted:
             used = budget_tokens - room + sum(approx_tokens(p.quote) + 1 for p in quoted)
         take_notes(budget_tokens)
+        return shown, quoted
 
-        archived_ids = {item.id for item in self.archived}
-        promoted = [item for item in shown if item.id in archived_ids]
-        if promoted:
-            promoted_ids = {item.id for item in promoted}
-            self.archived = [item for item in self.archived if item.id not in promoted_ids]
-            self.items.extend(promoted)
-            self.stats["promotions"] += len(promoted)
-            self._changed = True
-        lines = self._show(shown, ctx.time)
+    def _found(self, shown: Sequence[MemoryItem], quoted: Sequence[Passage], at: datetime) -> str:
+        """What a recall shows: the notes, then the quotes in the order they were said."""
+        notes = list(shown)
         if self._dated:
-            by_date = sorted(shown, key=lambda item: self._span(item) or (ctx.time, ctx.time))
-            lines = "\n".join(self._line(item) for item in by_date)
-        self.last_quoted = list(quoted)
+            notes.sort(key=lambda item: self._span(item) or (at, at))
+        lines = "\n".join(self._line(item) for item in notes)
         if not quoted:
             return lines
-        quoted.sort(key=lambda p: (p.start, p.index))
-        return "\n".join([lines, heading, *(p.quote for p in quoted)])
+        said = sorted(quoted, key=lambda p: (p.start, p.index))
+        return "\n".join([lines, QUOTES_HEADING, *(p.quote for p in said)])
+
+    def _ask_what_is_missing(self, query: str, found: str) -> list[str]:
+        """Further searches the model asks for after seeing what the first one found."""
+        completion = self._llm.complete(
+            model=self._extract_model,
+            system=SEARCH_SYSTEM,
+            prompt="\n\n".join(
+                [
+                    "## Question\n" + query,
+                    "## Found by searching with the question\n" + (found or "(nothing)"),
+                    "## Task\n"
+                    "Say what the answer still needs that was not found. Write up to "
+                    f"{self._search_again} more searches, one per line: each a few words that "
+                    "the missing note or passage would itself contain, about one thing only. "
+                    "A question about several things, or about how two events relate, needs "
+                    "each of them found. Reply NONE if nothing is missing.",
+                ]
+            ),
+            max_tokens=512,
+            effort=self._extract_effort,
+            tag="recall_search",
+        )
+        if not _finished(completion):
+            self.failures["search"] += 1
+            return []
+        searches = [s for s in _searches(completion.text, self._search_again) if s != query]
+        self.stats["recalls_searched_again"] += bool(searches)
+        self.stats["further_searches"] += len(searches)
+        return searches
 
     def _show(self, items: Sequence[MemoryItem], at: datetime) -> str:
         if self._running is not None:

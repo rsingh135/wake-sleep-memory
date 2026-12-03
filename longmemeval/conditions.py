@@ -139,6 +139,7 @@ class MemoryTrace(BaseModel):
     archived_notes: int
     shown_notes: int
     failed_writes: int  # note-writing replies that were unusable or cut off
+    further_searches: int = 0  # searches the model asked for after seeing the first one
 
     @property
     def lost_at(self) -> str:
@@ -193,6 +194,7 @@ def recall_traced(
         archived_notes=len(archived),
         shown_notes=len(memory.last_shown),
         failed_writes=memory.failures["extract"],
+        further_searches=memory.stats["further_searches"],
     )
     return text, trace
 
@@ -284,13 +286,15 @@ def _memory(
     widen: bool = False,
     dated: bool = False,
     resolve: bool = False,
+    again: bool = False,
     oracle: bool = False,
 ) -> ConditionFactory:
     """``dense`` ranks recall by sentence embeddings instead of character overlap. ``record``
     lets recall quote from the whole raw record, with a quarter of the budget for notes.
     ``widen`` lets the three best-ranked notes search the record too. ``dated`` shows notes
     oldest first with their dates. ``resolve`` has the notes work out relative dates ("three
-    weeks ago") to a date when they are written."""
+    weeks ago") to a date when they are written. ``again`` shows the model what the first search
+    found and lets it ask for up to two more searches before the recall is put together."""
     name = "-".join(
         ["memory", policy]
         + ["archive"] * archive
@@ -299,6 +303,7 @@ def _memory(
         + ["widen"] * widen
         + ["dated"] * dated
         + ["resolve"] * resolve
+        + ["again"] * again
         + ["oracle"] * oracle
     )
     recall: dict[str, object] = {}
@@ -310,6 +315,8 @@ def _memory(
         recall["widen"] = 3
     if dated:
         recall["dated"] = True
+    if again:
+        recall["search_again"] = 2
 
     def make(llm: LLM, model: str, store_budget: int, effort: str | None = None) -> Condition:
         return MemoryHarness(
@@ -352,6 +359,10 @@ CONDITIONS: dict[str, ConditionFactory] = {
     # and the most any policy could keep (an oracle that never evicts evidence notes).
     "memory-lru-archive-dense-record-resolve": _memory(
         "lru", archive=True, dense=True, record=True, resolve=True
+    ),
+    # Recall as a loop: the model sees what the question found and may search twice more.
+    "memory-lru-archive-dense-record-again": _memory(
+        "lru", archive=True, dense=True, record=True, again=True
     ),
     "memory-lru-dense": _memory("lru", dense=True),
     "memory-oldest-dense": _memory("oldest", dense=True),

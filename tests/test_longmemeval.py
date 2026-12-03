@@ -684,3 +684,17 @@ def test_resolve_condition_asks_notes_to_work_out_relative_dates() -> None:
     assert "memory-lru-archive-dense-record-resolve" in CONDITIONS
     assert "(about YYYY-MM-DD)" in PURPOSES["chat-resolve"]
     assert "(about YYYY-MM-DD)" not in CHAT_PURPOSE
+
+
+def test_again_condition_lets_the_model_search_twice_more() -> None:
+    from harness.llm import Completion, Usage
+    from longmemeval.conditions import CONDITIONS
+
+    class Quiet:
+        def complete(self, *, model, **_):
+            return Completion(text='{"operations": []}', model=model, usage=Usage())
+
+    name = "memory-lru-archive-dense-record-again"
+    condition = CONDITIONS[name](Quiet(), "m", 2000, "minimal")
+    assert condition.name == name
+    assert condition._make_memory()._search_again == 2
