@@ -292,6 +292,30 @@ notes written at `medium` too, other settings unchanged. Baselines are #37's `me
 - Loss trace at `medium`: evidence recalled for 128 of 138 (107 correct), kept but not
   recalled for 8 (3), never noted for 2 (2).
 
+### The same harness on GLM-5.3 (#46)
+
+Run by Ty on GLM-5.3 at `minimal`, dev 150, same settings and judge; `full` and `evidence` are
+the #37 baselines. The harness row is the run at `0ae7a3e` (with the note-writing fix); the
+other rows were run at `d13e908`.
+
+| Condition | Accuracy | multi-session | temporal-reasoning | knowledge-update |
+|---|---|---|---|---|
+| `memory-lru-archive` | 0.633 [0.560, 0.713] | 0.375 | 0.725 | 0.826 |
+| `retrieval-dense` | 0.780 [0.713, 0.847] | 0.625 | 0.675 | 0.913 |
+| `memory-lru-archive-dense-record` | 0.813 [0.747, 0.873] | 0.750 | 0.650 | 0.870 |
+| `full` | 0.867 [0.813, 0.920] | 0.775 | 0.875 | 0.826 |
+| `evidence` | 0.920 [0.873, 0.960] | 0.875 | 0.900 | 0.913 |
+
+- **The gain over the earlier harness carries over:** at `d13e908`, 38 gained / 9 lost against
+  `memory-lru-archive` (p < 0.001), 19 points against 18 on Qwen.
+- **On GLM the harness is not above reading the whole history:** against `full`, 10 / 18
+  (p = 0.19). GLM's `full` is 5 points under its ceiling, so there is little room.
+- **Harness against plain retrieval is not established on GLM:** 14 / 9 (p = 0.41), against
+  18 / 3 on Qwen.
+- **On the 500-conversation histories GLM's own context fails:** `full` on the 30-question
+  set with the newest 1,046,000 tokens scored 0.433 [0.267, 0.600], against 0.867 on `s` for
+  the same questions. No GLM harness run on `m` is recorded yet.
+
 ### Cost
 
 Qwen bills about $0.06 per million tokens. The runs of 2026-12-01 and 2026-12-02 in this
