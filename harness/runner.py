@@ -11,13 +11,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel
 
-from harness.agent import Decision, decide
+from harness.agent import Decision, DecisionResult, decide
 from harness.llm import DECISION_MODEL, LLM, Usage
 from memory.base import DecisionContext, MemoryModule
 from pab.loader import Event, UserLog
@@ -29,6 +30,11 @@ def finished_history(events: list[Event], t: datetime, window: timedelta) -> lis
     return [e for e in visible_history(events, t, window) if e.end <= t]
 
 
+# The decision's reasoning effort when a run does not set one (every `harness.run` result
+# before #61).
+DECISION_EFFORT = "low"
+
+
 class RunConfig(BaseModel):
     window: timedelta = timedelta(minutes=5)
     sleep_gap: timedelta = timedelta(hours=4)
@@ -36,8 +42,11 @@ class RunConfig(BaseModel):
     recall_budget: int = 2000
     store_budget: int = 8000
     decision_model: str = DECISION_MODEL
-    decision_effort: str = "low"
+    decision_effort: str = DECISION_EFFORT
     prompt_variant: str = "evidence"
+    # Decisions in flight per user. A decision never feeds back into the memory, so more than
+    # one only shortens the wall clock (on a polled tier every call waits for its poll).
+    decision_workers: int = 1
 
 
 class DecisionRecord(BaseModel):
@@ -81,51 +90,68 @@ def replay_user(
     cfg: RunConfig,
 ) -> list[DecisionRecord]:
     events = log.events
-    records: list[DecisionRecord] = []
+    decided: list[tuple[DecisionSample, Future[DecisionResult]]] = []
     i = 0  # next event to observe
     slept = events[0].start if events else None  # last sleep, or the start of the log
-    for s in sorted(samples, key=lambda s: s.time):
-        # An event is known once it has ended: one still running at the decision time would
-        # show its end time and a summary of what happens after it.
-        while i < len(events) and events[i].start < s.time and events[i].end <= s.time:
-            prev = events[i - 1] if i else None
-            due = cfg.sleep_interval and events[i].start - slept >= cfg.sleep_interval
-            if _sleeps_before(prev, events[i], cfg.sleep_gap) or due:
-                memory.consolidate(events[i].start, cfg.store_budget)
-                slept = events[i].start
-            memory.observe(events[i])
-            i += 1
-        assert all(e.end <= s.time for e in events[:i])
+    pool = ThreadPoolExecutor(cfg.decision_workers) if cfg.decision_workers > 1 else None
+    with pool or nullcontext():
+        for s in sorted(samples, key=lambda s: s.time):
+            # An event is known once it has ended: one still running at the decision time would
+            # show its end time and a summary of what happens after it.
+            while i < len(events) and events[i].start < s.time and events[i].end <= s.time:
+                prev = events[i - 1] if i else None
+                due = cfg.sleep_interval and events[i].start - slept >= cfg.sleep_interval
+                if _sleeps_before(prev, events[i], cfg.sleep_gap) or due:
+                    memory.consolidate(events[i].start, cfg.store_budget)
+                    slept = events[i].start
+                memory.observe(events[i])
+                i += 1
+            assert all(e.end <= s.time for e in events[:i])
 
-        ctx = DecisionContext(
-            user_id=log.user_id,
-            time=s.time,
-            recent=finished_history(events, s.time, cfg.window),
-        )
-        memory_text = memory.recall(ctx, cfg.recall_budget)
-        result = decide(
-            llm,
-            ctx,
-            memory_text,
-            model=cfg.decision_model,
-            effort=cfg.decision_effort,
-            variant=cfg.prompt_variant,
-        )
-        records.append(
-            DecisionRecord(
-                sample_id=s.sample_id,
+            ctx = DecisionContext(
                 user_id=log.user_id,
-                condition=memory.name,
-                need_help_true=s.need_help,
-                query_true=s.query,
-                decision=result.decision,
-                memory_tokens=result.prompt_tokens_memory,
-                usage=result.usage,
-                from_cache=result.from_cache,
-                model=cfg.decision_model,
+                time=s.time,
+                recent=finished_history(events, s.time, cfg.window),
             )
+            # Recall happens here, in time order; only the decision call may run alongside.
+            memory_text = memory.recall(ctx, cfg.recall_budget)
+            decided.append((s, _send(pool, llm, ctx, memory_text, cfg)))
+    return [
+        DecisionRecord(
+            sample_id=s.sample_id,
+            user_id=log.user_id,
+            condition=memory.name,
+            need_help_true=s.need_help,
+            query_true=s.query,
+            decision=result.decision,
+            memory_tokens=result.prompt_tokens_memory,
+            usage=result.usage,
+            from_cache=result.from_cache,
+            model=cfg.decision_model,
         )
-    return records
+        for s, pending in decided
+        for result in [pending.result()]
+    ]
+
+
+def _send(
+    pool: ThreadPoolExecutor | None,
+    llm: LLM,
+    ctx: DecisionContext,
+    memory_text: str,
+    cfg: RunConfig,
+) -> Future[DecisionResult]:
+    """The decision call, sent to ``pool`` or, without one, made here and now."""
+    call = {
+        "model": cfg.decision_model,
+        "effort": cfg.decision_effort,
+        "variant": cfg.prompt_variant,
+    }
+    if pool is not None:
+        return pool.submit(decide, llm, ctx, memory_text, **call)
+    done: Future[DecisionResult] = Future()
+    done.set_result(decide(llm, ctx, memory_text, **call))
+    return done
 
 
 def run_condition(

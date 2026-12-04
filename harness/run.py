@@ -17,8 +17,8 @@ import typer
 
 from evaluation.report import format_report, read_history, read_strata, summarize
 from harness.agent import VARIANTS
-from harness.llm import DECISION_MODEL, default_llm
-from harness.runner import RunConfig, run_condition, write_records
+from harness.llm import DECISION_MODEL, OPENAI_COMPAT_TIER, default_llm, env_value, is_claude
+from harness.runner import DECISION_EFFORT, RunConfig, run_condition, write_records
 from memory.base import MemoryModule
 from memory.registry import CONDITIONS
 from pab.label_intents import read_labels
@@ -39,7 +39,23 @@ def main(
         int, typer.Option(help="Also sleep every N minutes during activity; 0 means never.")
     ] = 0,
     workers: Annotated[int, typer.Option(help="Users replayed in parallel.")] = 8,
-    model: Annotated[str, typer.Option(help="Model that decides.")] = DECISION_MODEL,
+    decision_workers: Annotated[
+        int,
+        typer.Option(
+            help="Decisions in flight per user. They never feed back into the memory, so more "
+            "than 1 only saves time, which a polled tier (flex) needs."
+        ),
+    ] = 1,
+    model: Annotated[
+        str, typer.Option(help="Model that decides; note-taking conditions also write with it.")
+    ] = DECISION_MODEL,
+    effort: Annotated[
+        str | None,
+        typer.Option(
+            help=f"Reasoning effort of the decision (default {DECISION_EFFORT}). Note-taking "
+            "conditions write their notes at the same effort; left out, they keep their own."
+        ),
+    ] = None,
     prompt_variant: Annotated[
         str, typer.Option(help=f"Decision prompt: {', '.join(VARIANTS)}.")
     ] = "evidence",
@@ -59,14 +75,16 @@ def main(
         recall_budget=recall_budget,
         store_budget=store_budget,
         decision_model=model,
+        decision_effort=effort or DECISION_EFFORT,
         prompt_variant=prompt_variant,
         sleep_interval=timedelta(minutes=sleep_interval) if sleep_interval else None,
+        decision_workers=decision_workers,
     )
     factory = CONDITIONS[condition]
     memories: dict[str, MemoryModule] = {}
 
     def make_memory(user: str) -> MemoryModule:
-        memories[user] = factory(user, llm)
+        memories[user] = factory(user, llm, model, effort)
         return memories[user]
 
     records = run_condition(logs, chosen, make_memory, llm, cfg, workers)
@@ -84,6 +102,10 @@ def main(
                 "samples_fingerprint": fingerprint(chosen),
                 "memory_failures": failures,
                 "memory_stats": stats,
+                # Who wrote the notes, at what effort (None: the memory's own default).
+                "memory_model": model,
+                "memory_effort": effort,
+                "service_tier": None if is_claude(model) else env_value(OPENAI_COMPAT_TIER),
                 **cfg.model_dump(mode="json"),
             },
             indent=2,
