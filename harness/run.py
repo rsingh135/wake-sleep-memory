@@ -39,6 +39,13 @@ def main(
         int, typer.Option(help="Also sleep every N minutes during activity; 0 means never.")
     ] = 0,
     workers: Annotated[int, typer.Option(help="Users replayed in parallel.")] = 8,
+    decision_workers: Annotated[
+        int,
+        typer.Option(
+            help="Decisions in flight per user. They never feed back into the memory, so more "
+            "than 1 only saves time, which a polled tier (flex) needs."
+        ),
+    ] = 1,
     model: Annotated[
         str, typer.Option(help="Model that decides; note-taking conditions also write with it.")
     ] = DECISION_MODEL,
@@ -71,6 +78,7 @@ def main(
         decision_effort=effort or DECISION_EFFORT,
         prompt_variant=prompt_variant,
         sleep_interval=timedelta(minutes=sleep_interval) if sleep_interval else None,
+        decision_workers=decision_workers,
     )
     factory = CONDITIONS[condition]
     memories: dict[str, MemoryModule] = {}

@@ -626,3 +626,42 @@ def test_run_without_effort_keeps_the_earlier_settings(
     assert set(llm.efforts) == {"low"}
     assert config["decision_effort"] == "low" and config["memory_effort"] is None
     assert config["service_tier"] is None, "Claude models have no service tier"
+
+
+def test_decisions_in_flight_change_only_the_wall_clock(two_day_user: Path) -> None:
+    """A decision never feeds back into the memory, so sending several per user at once gives
+    the same records, and the memory sees the same calls in the same order."""
+    log = load_user(two_day_user)
+    samples = build_user_samples(log, SampleConfig())
+    runs = {}
+    assert RunConfig().decision_workers == 1, "one at a time unless a run asks for more"
+    for workers in (1, 4):
+        memory = SpyMemory()
+        records = replay_user(log, samples, memory, FakeLLM(), RunConfig(decision_workers=workers))
+        runs[workers] = ([r.model_dump() for r in records], memory.calls)
+    assert len(runs[1][0]) == len(samples) > 2
+    assert runs[4] == runs[1]
+
+
+def test_decisions_are_sent_concurrently_when_asked(two_day_user: Path) -> None:
+    """The first two decisions must be in flight together, or the barrier times out."""
+    import threading
+
+    class TwoAtOnce(FakeLLM):
+        def __init__(self) -> None:
+            super().__init__()
+            self.barrier = threading.Barrier(2, timeout=5)
+            self.lock = threading.Lock()
+            self.waiting = 2
+
+        def complete(self, **kwargs):
+            with self.lock:
+                wait, self.waiting = self.waiting > 0, self.waiting - 1
+            if wait:
+                self.barrier.wait()
+            return super().complete(**kwargs)
+
+    log = load_user(two_day_user)
+    samples = build_user_samples(log, SampleConfig())
+    records = replay_user(log, samples, NoMemory(), TwoAtOnce(), RunConfig(decision_workers=2))
+    assert len(records) == len(samples)
