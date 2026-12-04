@@ -74,6 +74,35 @@ these runs was cut off or refused.
 - Cost: about $4 for the DeepSeek pair and about $82 for the Kimi pair, nearly all of it
   note writing.
 
+### 500-conversation histories on DeepSeek and GLM, all 150 dev questions (#59)
+
+The Qwen long-history pair (entry of 2026-12-02) repeated on other models: `--variant m`,
+set `160d15d13ba2`, `minimal`, 2,000 / 2,000, 1,024-token answer cap, same judge. DeepSeek
+on tier `asap`, GLM on `flex`. No answer in any of the three graded runs was cut off or
+refused.
+
+| `m`, dev 150, `minimal` | Overall [95% CI] | SS-user | SS-assistant | SS-preference | multi-session | temporal | knowledge-update | abstention |
+|---|---|---|---|---|---|---|---|---|
+| DeepSeek `retrieval-dense` | 0.567 [0.487, 0.647] | 0.714 | 0.824 | 0.444 | 0.450 | 0.350 | 0.870 | 0.833 |
+| DeepSeek `memory-lru-archive-dense-record` | **0.720** [0.647, 0.793] | 0.952 | 0.824 | 0.556 | 0.600 | 0.650 | 0.826 | 0.917 |
+| GLM-5.3 `retrieval-dense` | 0.633 [0.560, 0.713] | 0.810 | 0.824 | 0.778 | 0.450 | 0.475 | 0.870 | 1.000 |
+| GLM-5.3 `memory-lru-archive-dense-record` | still running | | | | | | | |
+
+- **DeepSeek, harness against `retrieval-dense`, paired: +0.153 [+0.093, +0.220], 25 gained
+  / 2 lost, exact McNemar p < 0.0001.** Larger than on the 50-conversation histories
+  (+0.107, 21 / 5) and than Qwen's on `m` (+0.080, 20 / 8).
+- **The gain is again in temporal reasoning (+0.300) and multi-session (+0.150),** with
+  single-session-user up 0.238.
+- **DeepSeek's harness on `m` scores what its `retrieval-dense` scores on `s`** (0.720
+  against 0.747): ten times the history costs plain retrieval 18 points and the harness 13.
+- **Loss trace (DeepSeek harness, 138 answerable):** evidence recalled for 95 (81 correct);
+  kept but not recalled for 40 (14 correct); never noted for 3. On `s` it was recalled for
+  128, so recall, not note writing, is what the longer history costs.
+- **Plain retrieval on `m` is close across the three models:** Qwen 0.573, DeepSeek 0.567,
+  GLM 0.633.
+- Cost: about $43 for all DeepSeek calls on 2026-12-03 and 2026-12-04, which includes the
+  `s` pair (about $4); nearly all of the rest is note writing on `m`.
+
 
 ## 2026-12-03: the LongMemEval harness on ProAgentBench: no gain over `evict-lru`
 
