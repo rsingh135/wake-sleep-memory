@@ -75,7 +75,11 @@ Credentials: put `HARNESS_ANTHROPIC_API_KEY=...` in a `.env` file in the repo ro
 still work when the harness variable is absent.
 
 `--model` picks the model that decides; each decision record names it, and the report's cost
-line prices it. A memory module's own calls (note writing, sleep) keep their own models.
+line prices it. Note-taking conditions also write their notes with it, so the model under test
+gets no stronger note writer. `--effort` sets the decision's reasoning effort (default `low`),
+and the notes are written at the same effort. Sleep rewrites and importance scoring
+(`selfedit`, `importance*`, `evict-scored*`) stay with the sleep model. `config.json` records
+the note-writing model and effort, and the service tier.
 
 The decision prompt defaults to `evidence` (chosen in `docs/results.md`, 2026-11-16);
 `--prompt-variant v1` reproduces the earlier pilots. Responses are cached in `runs/llm_cache.sqlite` (reruns are free) and every billed call is

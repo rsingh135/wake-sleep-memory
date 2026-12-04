@@ -604,3 +604,22 @@ def test_further_searches_can_be_ranked_by_keyword() -> None:
     )
     assert found == [cat]
     assert most_relevant(LexicalRelevance(), "kettle", [kettle, cat], 1000)[0] is kettle
+
+
+def test_every_note_taking_condition_writes_with_the_model_under_test() -> None:
+    """#61: on ProAgentBench the evaluated model writes its own notes, at the run's effort.
+    Left out, the notes stay with the default note writer, so earlier runs are unchanged."""
+    from memory.selfedit import EXTRACT_MODEL, SelfEditMemory
+
+    note_taking = []
+    for name, factory in CONDITIONS.items():
+        memory = factory("u", None, "model-under-test", "minimal")
+        default = factory("u", None)
+        if not isinstance(memory, SelfEditMemory):
+            continue
+        note_taking.append(name)
+        assert memory._extract_model == "model-under-test", name
+        assert memory._extract_effort == "minimal", name
+        assert default._extract_model == EXTRACT_MODEL, name
+        assert default._extract_effort == "low", name
+    assert {"evict-lru", "evict-lru-archive-dense-record", "selfedit"} <= set(note_taking)

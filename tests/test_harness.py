@@ -8,7 +8,7 @@ from harness.llm import AnthropicLLM, CostLog, ResponseCache
 from harness.runner import RunConfig, replay_user, run_condition
 from memory.base import DecisionContext, NoMemory, approx_tokens, truncate_lines
 from pab.loader import load_user
-from pab.samples import SampleConfig, build_user_samples
+from pab.samples import SampleConfig, build_user_samples, write_jsonl
 from tests.fakes import FakeAnthropicClient, FakeLLM, SpyMemory
 
 
@@ -576,3 +576,53 @@ def test_decision_model_is_used_recorded_and_priced(two_day_user: Path) -> None:
         for r in records
     ]
     assert summarize(billed, {}).usd == pytest.approx(0.09 * len(billed))
+
+
+def _run_cli(two_day_user: Path, tmp_path: Path, monkeypatch, **options) -> tuple[FakeLLM, dict]:
+    """Run ``harness.run`` end to end on the synthetic user, with a fake LLM."""
+    from harness import run
+
+    samples = tmp_path / "samples.jsonl"
+    write_jsonl(build_user_samples(load_user(two_day_user), SampleConfig()), samples)
+    llm = FakeLLM()
+    monkeypatch.setattr(run, "default_llm", lambda: llm)
+    monkeypatch.chdir(tmp_path)
+    run.main(
+        condition="evict-lru",
+        name="cli",
+        samples=samples,
+        labels=tmp_path / "no-labels.jsonl",
+        data_dir=two_day_user.parent,
+        workers=1,
+        **options,
+    )
+    return llm, json.loads((tmp_path / "runs" / "cli" / "config.json").read_text())
+
+
+def test_run_has_the_model_under_test_write_its_notes_and_decide(
+    two_day_user: Path, tmp_path: Path, monkeypatch
+) -> None:
+    from harness.llm import OPENAI_COMPAT_TIER
+
+    monkeypatch.setenv(OPENAI_COMPAT_TIER, "flex")
+    llm, config = _run_cli(
+        two_day_user, tmp_path, monkeypatch, model="model-under-test", effort="minimal"
+    )
+    assert len(set(llm.systems)) == 2, "expected both note-writing and decision calls"
+    assert set(llm.models) == {"model-under-test"}
+    assert set(llm.efforts) == {"minimal"}
+    assert config["decision_model"] == config["memory_model"] == "model-under-test"
+    assert config["decision_effort"] == config["memory_effort"] == "minimal"
+    assert config["service_tier"] == "flex"
+
+
+def test_run_without_effort_keeps_the_earlier_settings(
+    two_day_user: Path, tmp_path: Path, monkeypatch
+) -> None:
+    from harness.llm import DECISION_MODEL
+
+    llm, config = _run_cli(two_day_user, tmp_path, monkeypatch)
+    assert set(llm.models) == {DECISION_MODEL}
+    assert set(llm.efforts) == {"low"}
+    assert config["decision_effort"] == "low" and config["memory_effort"] is None
+    assert config["service_tier"] is None, "Claude models have no service tier"

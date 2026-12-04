@@ -29,6 +29,11 @@ def finished_history(events: list[Event], t: datetime, window: timedelta) -> lis
     return [e for e in visible_history(events, t, window) if e.end <= t]
 
 
+# The decision's reasoning effort when a run does not set one (every `harness.run` result
+# before #61).
+DECISION_EFFORT = "low"
+
+
 class RunConfig(BaseModel):
     window: timedelta = timedelta(minutes=5)
     sleep_gap: timedelta = timedelta(hours=4)
@@ -36,7 +41,7 @@ class RunConfig(BaseModel):
     recall_budget: int = 2000
     store_budget: int = 8000
     decision_model: str = DECISION_MODEL
-    decision_effort: str = "low"
+    decision_effort: str = DECISION_EFFORT
     prompt_variant: str = "evidence"
 
 
