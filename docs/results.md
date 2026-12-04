@@ -78,15 +78,14 @@ these runs was cut off or refused.
 
 The Qwen long-history pair (entry of 2026-12-02) repeated on other models: `--variant m`,
 set `160d15d13ba2`, `minimal`, 2,000 / 2,000, 1,024-token answer cap, same judge. DeepSeek
-on tier `asap`, GLM on `flex`. No answer in any of the three graded runs was cut off or
-refused.
+on tier `asap`, GLM on `flex`. No answer in any of the four runs was cut off or refused.
 
 | `m`, dev 150, `minimal` | Overall [95% CI] | SS-user | SS-assistant | SS-preference | multi-session | temporal | knowledge-update | abstention |
 |---|---|---|---|---|---|---|---|---|
 | DeepSeek `retrieval-dense` | 0.567 [0.487, 0.647] | 0.714 | 0.824 | 0.444 | 0.450 | 0.350 | 0.870 | 0.833 |
 | DeepSeek `memory-lru-archive-dense-record` | **0.720** [0.647, 0.793] | 0.952 | 0.824 | 0.556 | 0.600 | 0.650 | 0.826 | 0.917 |
 | GLM-5.3 `retrieval-dense` | 0.633 [0.560, 0.713] | 0.810 | 0.824 | 0.778 | 0.450 | 0.475 | 0.870 | 1.000 |
-| GLM-5.3 `memory-lru-archive-dense-record` | still running | | | | | | | |
+| GLM-5.3 `memory-lru-archive-dense-record` | **0.727** [0.653, 0.800] | 0.905 | 0.824 | 0.889 | 0.600 | 0.575 | 0.913 | 0.833 |
 
 - **DeepSeek, harness against `retrieval-dense`, paired: +0.153 [+0.093, +0.220], 25 gained
   / 2 lost, exact McNemar p < 0.0001.** Larger than on the 50-conversation histories
@@ -98,10 +97,24 @@ refused.
 - **Loss trace (DeepSeek harness, 138 answerable):** evidence recalled for 95 (81 correct);
   kept but not recalled for 40 (14 correct); never noted for 3. On `s` it was recalled for
   128, so recall, not note writing, is what the longer history costs.
+- **GLM, harness against `retrieval-dense`, paired: +0.093 [+0.027, +0.160], 20 gained / 6
+  lost, exact McNemar p = 0.009.** On the 50-conversation histories GLM's gain at `minimal`
+  was not significant (+0.033, 14 / 9, p = 0.41). Multi-session is up 0.150 and temporal
+  0.100; abstention drops from 12 of 12 to 10 of 12.
+- **GLM on the 30-question subset (`779d9c00526f`) against the other machine's `full`:**
+  harness 22 of 30, `retrieval-dense` 19, `full` 13 (0.433); harness against `full` 13
+  gained / 4 lost, p = 0.049. Thirty questions, so a wide interval.
+- **Loss trace (GLM harness, 138 answerable):** evidence recalled for 81 (75 correct); kept
+  but not recalled for 56 (24 correct); never noted for 1. GLM recalls less of the evidence
+  than DeepSeek (81 against 95) but answers more of the unrecalled questions.
+- **All three models now gain on `m`:** Qwen +0.080 (20 / 8), DeepSeek +0.153 (25 / 2), GLM
+  +0.093 (20 / 6).
 - **Plain retrieval on `m` is close across the three models:** Qwen 0.573, DeepSeek 0.567,
   GLM 0.633.
 - Cost: about $43 for all DeepSeek calls on 2026-12-03 and 2026-12-04, which includes the
   `s` pair (about $4); nearly all of the rest is note writing on `m`.
+  GLM is not in the price table, so by hand from token counts at $0.40 / $1.80 per million:
+  about $178 for both GLM runs, nearly all of it note writing (404M input tokens).
 
 
 ## 2026-12-03: the LongMemEval harness on ProAgentBench: no gain over `evict-lru`
