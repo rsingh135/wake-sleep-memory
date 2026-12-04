@@ -75,7 +75,7 @@ these runs was cut off or refused.
   note writing.
 
 
-## 2026-12-03: the LongMemEval harness on ProAgentBench: no gain
+## 2026-12-03: the LongMemEval harness on ProAgentBench: no gain over `evict-lru`
 
 `evict-lru-archive-dense-record` is the LongMemEval harness wired into the ProAgentBench
 registry: `evict-lru` plus the archive, embedding recall, and quotes from the raw activity
@@ -100,9 +100,37 @@ baseline with 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero.
   decisions).
 - **Limit: the budget.** At 150 recall tokens the harness shows one or two notes and two or
   three quoted activity lines (133 tokens per decision). It was run at 400 / 150 to pair
-  with the existing runs; it has not been run at the 2,000 / 2,000 used on LongMemEval.
+  with the existing runs; the 2,000 / 2,000 run is below.
 - The store went over budget at 66 of 96 sleeps (7 of 7 users); 848 notes were demoted.
 - Cost: about $0.90 (decisions $0.62).
+
+### At the LongMemEval budgets (store 2,000 / recall 2,000)
+
+The same two conditions at the budgets the harness uses on LongMemEval, same decision set,
+model and prompt. `evict-lru` was rerun at 2,000 / 2,000 for the pair; `none` is the
+2026-11-28 run (it has no memory, so no budget). One run each.
+
+| Against | Decisions | AUROC | Accuracy | False alarm |
+|---|---|---|---|---|
+| `evict-lru` at 2,000 / 2,000 | all (1,994) | +0.009 [-0.007, +0.025] | +0.006 [-0.015, +0.025] | +0.019 [-0.008, +0.046] |
+| `evict-lru` at 2,000 / 2,000 | fresh (733) | -0.027 [-0.061, +0.008] | +0.001 [-0.029, +0.031] | -0.018 [-0.055, +0.020] |
+| `evict-lru` at 2,000 / 2,000 | in-window (1,261) | +0.006 [-0.017, +0.029] | +0.008 [-0.018, +0.034] | **+0.057 [+0.018, +0.096]** |
+| `none` | all (1,994) | **+0.022 [+0.004, +0.041]** | -0.004 [-0.025, +0.018] | -0.031 [-0.061, +0.002] |
+| `none` | fresh (733) | **+0.069 [+0.025, +0.110]** | +0.015 [-0.019, +0.049] | -0.006 [-0.048, +0.036] |
+| `none` | in-window (1,261) | +0.009 [-0.014, +0.038] | -0.014 [-0.040, +0.010] | **-0.057 [-0.103, -0.015]** |
+
+- **Still no gain over `evict-lru`:** AUROC 0.639 against 0.630 and accuracy 0.599 against
+  0.593. The only interval that excludes zero is in-window false alarms, which rise. The
+  archive and the quotes from the activity record add nothing the notes do not give.
+- **With the larger budget, memory ranks a little better than no memory:** AUROC +0.022
+  overall and +0.069 on fresh decisions (0.481 to 0.550), with accuracy unchanged. That
+  gain is not specific to the harness: `evict-lru` at 2,000 / 2,000 has AUROC 0.630 overall
+  and 0.577 on fresh decisions (unpaired against `none`; that pair was not computed).
+- **So the budget mattered more than the harness here.** At 400 / 150 the harness did not
+  move AUROC against `none`; at 2,000 / 2,000 it does, and plain `evict-lru` sits beside it.
+- The harness put 1,921 memory tokens in each decision prompt (`evict-lru`: 1,540).
+- The store went over budget at 29 of 96 sleeps (4 of 7 users); 594 notes were demoted.
+- Cost: decisions $1.29 for the harness and $0.98 for `evict-lru`.
 
 
 ## 2026-12-02: memory harness on LongMemEval, Qwen3.6-35B-A3B at `minimal` (dev)
