@@ -4,6 +4,100 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-05: recalled quotes sent as images of text (optical memory), Qwen dev
+
+Question: the endpoint bills an image by its pixels, and a page of text drawn small costs
+fewer tokens than the text. Does the harness do better when it spends that discount on more
+quotes, or as well when it keeps the same quotes and sends a smaller prompt? Branch
+`optical/quotes-as-images`. Exploratory, dev split only; nothing here was run held-out.
+
+### Readback test (`scripts/optical_kill_test.py`)
+
+40 pages of dense-retrieval output (about 1,455 ruler tokens each), 357 fill-in-the-blank
+questions on numbers, names and dates, scored by exact match on letters and digits. Billing
+measured on Qwen: one input token per 32x32 pixels, plus about 2 per image. The pass bar was
+set before the runs: at least 2x fewer tokens with at least 95% of the text arm's accuracy.
+
+| Model | Text arm | Smallest rendering that kept 95% of it | Tokens saved |
+|---|---|---|---|
+| Qwen3.6-35B-A3B | 0.963 | Verdana 12px, 0.970 | 2.04x |
+| DeepSeek-V4.1-Flash | 0.986 | Verdana 14px, 0.959 | 2.21x |
+| Kimi-K3.1-Pro | 1.000 | Verdana 8px, 0.972 | 2.56x |
+
+- The font matters: Verdana reads far better than Arial at small sizes. Dates fail first, and
+  past about 3x every model collapses.
+- Kimi left 9 of 40 pages incomplete at the smallest fonts. Some name questions can be
+  guessed without the page (DeepSeek's blank arm: 0.30 on names).
+- A first version of the questions ("which three words follow") was unreliable even as text
+  (text arm 0.789) and was replaced before these numbers.
+
+### LongMemEval, dev 150 (set `160d15d13ba2`), Qwen3.6-35B-A3B at `minimal`
+
+Variant `s`, `--history-budget 2000 --store-budget 2000`, tier `flex`, same Opus 5.5 judge
+(medium effort, Claude Code subagents), one answer per question per run. Notes are the cached
+ones of the 2026-12-02 harness run, so every arm recalls from the same store. "Billed input"
+is the endpoint's own count, mean per question. All comparisons are paired on the 150.
+
+| Condition | Billed input | Accuracy [95% CI] | Temporal (40) | Abstention (12) |
+|---|---|---|---|---|
+| `memory-lru-archive-dense-record` (text) | 2,202 | 0.780 | 0.600 | 12 |
+| the same, answers rerun past the cache | 2,204 | 0.767 | 0.600 | 11 |
+| `-optical` (all quotes as 12px images, 2x the quotes) | 2,032 | 0.740 [0.673, 0.807] | 0.575 | 10 |
+| the same, answers rerun past the cache | 2,032 | 0.740 | 0.575 | 10 |
+| `-optical-14px` (1.4x the quotes) | 2,054 | 0.773 | 0.575 | 9 |
+| `-optical-head` (best quotes as text, rest as images) | 2,148 | 0.773 [0.707, 0.833] | 0.500 | 8 |
+| `-optical-same` (the text arm's quotes at 12px) | 1,440 | 0.753 [0.687, 0.820] | 0.500 | 8 |
+| `-optical-14px-same` (the text arm's quotes at 14px) | 1,673 | 0.700 [0.627, 0.767] | 0.475 | 8 |
+| `-worked` (text, prompt asks for the working) | 2,250 | 0.807 [0.747, 0.867] | 0.725 | 12 |
+| `-optical-head-worked` | 2,194 | 0.813 [0.753, 0.873] | 0.725 | 11 |
+| `-optical-same-worked` | 1,486 | 0.780 [0.713, 0.847] | 0.650 | 11 |
+
+`-optical-head` keeps 40% of the room for quotes as text for the best-ranked ones, draws the
+rest one image per day with the day in text above it, and adds a line on reading the images.
+`-worked` ends the prompt with: "First list the dated facts from the record that you are
+using, then work out the answer from them. If the record does not say what is asked, say that
+you do not have that information."
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| `-optical` vs text | 9 / 15 | -0.040 [-0.107, +0.027] | 0.31 |
+| `-optical-14px` vs text | 7 / 8 | -0.007 | 1.0 |
+| `-optical-head` vs text | 9 / 10 | -0.007 [-0.067, +0.053] | 1.0 |
+| `-optical-same` vs text | 6 / 10 | -0.027 [-0.080, +0.020] | 0.45 |
+| `-optical-14px-same` vs text | 8 / 20 | -0.080 [-0.147, -0.013] | 0.036 |
+| `-worked` vs text | 9 / 5 | +0.027 [-0.020, +0.080] | 0.42 |
+| `-optical-head-worked` vs `-worked` | 8 / 7 | +0.007 [-0.040, +0.060] | 1.0 |
+| `-optical-same-worked` vs `-worked` | 5 / 9 | -0.027 [-0.073, +0.020] | 0.42 |
+| `-optical-same-worked` vs text | 9 / 9 | 0.000 [-0.053, +0.053] | 1.0 |
+| text rerun vs text | 2 / 4 | -0.013 | 0.69 |
+| `-optical` rerun vs `-optical` | 1 / 1 | 0.000 | 1.0 |
+
+- **More quotes for the same tokens does not beat text.** The image arms quote more of the
+  evidence (200 to 208 of 266 evidence turns, against 183) and score the same or lower. With
+  the prompt held equal the two tie (`-optical-head-worked` 0.813, `-worked` 0.807).
+- **The same quotes for fewer tokens costs little.** At 12px the prompt is about a third
+  smaller (1,486 against 2,250 billed input tokens with the working asked for) for 0 to 3
+  points, none of it significant at 150 questions; the direction is slightly negative in
+  each pairing.
+- **Images change how Qwen answers.** In every arm with images and without the added line it
+  writes about a third as much on temporal questions (40 to 63 output tokens, against 160),
+  works out fewer dates, and answers 2 to 4 of the 12 abstention questions it should
+  decline. Asking for the working undoes most of this: temporal questions 9 gained, 0 lost
+  for `-optical-head`, 8 gained, 2 lost for `-optical-same`.
+- **Asking for the working helps the text harness too**, all of it on temporal questions
+  (5 gained, 0 lost; 0.600 to 0.725). Not significant overall, and not yet run held-out.
+- Where the evidence ranks (free check, cached notes): 183 of 266 evidence turns are within
+  the first 1,455 ruler tokens of the passage ranking, 206 within 2,645; the questions
+  `-optical` lost mostly had their evidence in the first 500.
+- Unexplained: 14px did worse than 12px on the same quotes (6 / 14, p = 0.12), though 14px
+  with more quotes scored 0.773.
+- Limits: one model, one history size, single runs apart from the two reruns. The discount
+  is this endpoint's per-pixel billing on Qwen; Kimi billed about 40% more per image. The
+  endpoint takes at most 8 images a request. `-optical-head` changes three things at once.
+- Cost: the ten LongMemEval runs about $0.20 together by token arithmetic; the readback
+  test about $2 (almost all Kimi), not confirmed against the bill.
+
+
 ## 2026-12-03: the harness on the held-out 350 questions, and on DeepSeek (#51, #58)
 
 ### Held-out split: the harness beats plain retrieval and the whole history

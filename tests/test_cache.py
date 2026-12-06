@@ -604,3 +604,70 @@ def test_further_searches_can_be_ranked_by_keyword() -> None:
     )
     assert found == [cat]
     assert most_relevant(LexicalRelevance(), "kettle", [kettle, cat], 1000)[0] is kettle
+
+
+def test_quotes_that_cost_less_than_their_text_fit_more_in_the_same_budget() -> None:
+    from datetime import timedelta
+
+    import pytest
+
+    from memory.base import DecisionContext, approx_tokens
+
+    kw = {"archive": True, "note_share": 0.0, "quote_scope": "record"}
+    memory, day = _chat_memory(**kw)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="How much did the kettle cost?")
+    as_text = memory.recall(ctx, 40)
+    assert len(memory.last_quoted) == 1 and approx_tokens(as_text) <= 40
+
+    # At half the cost the same budget holds twice the quotes: more text than the budget,
+    # because the quotes are not going to be sent as text.
+    memory, _ = _chat_memory(**kw, quote_cost=0.5)
+    cheaper = memory.recall(ctx, 40)
+    assert len(memory.last_quoted) == 2 and approx_tokens(cheaper) > 40
+    heading = approx_tokens(memory._quotes_heading) + 1
+    quotes = sum(approx_tokens(p.quote) + 1 for p in memory.last_quoted)
+    assert heading + quotes * 0.5 <= 40
+
+    for bad in (0, -1, 1.5):
+        with pytest.raises(ValueError, match="quote_cost"):
+            _chat_memory(archive=True, quote_cost=bad)
+
+
+def test_the_best_quotes_stay_at_full_cost_and_the_rest_come_under_their_own_heading() -> None:
+    from datetime import timedelta
+
+    import pytest
+
+    from memory.base import DecisionContext, approx_tokens
+    from memory.cache import MORE_QUOTES_HEADING, full_cost, most_relevant
+
+    kw = {"archive": True, "note_share": 0.0, "quote_scope": "record"}
+    memory, day = _chat_memory(**kw, quote_cost=0.5, full_quote_share=0.5)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="How much did the kettle cost?")
+    budget = 90
+    found = memory.recall(ctx, budget)
+    cheap = memory.last_cheap
+    full = [p for p in memory.last_quoted if p not in cheap]
+    assert full and cheap and memory.last_quoted == full + cheap  # best first, then the rest
+    text, more = found.split("\n" + MORE_QUOTES_HEADING + "\n")
+    assert all(p.quote in text for p in full) and all(p.quote in more for p in cheap)
+    assert not any(p.quote in text for p in cheap)
+
+    def tokens(quotes: list) -> int:
+        return sum(approx_tokens(p.quote) + 1 for p in quotes)
+
+    headings = approx_tokens(memory._quotes_heading) + approx_tokens(MORE_QUOTES_HEADING) + 2
+    room = budget - headings
+    assert tokens(full) <= room * 0.5
+    assert headings + tokens(full) + tokens(cheap) * 0.5 <= budget
+    # The same passages a search at the two costs picks, and the same count at full cost.
+    candidates = [p for b in sorted(memory.raw) for p in memory.raw[b]]
+    again = most_relevant(
+        memory._relevance, ctx.query_text, candidates, room, full_tokens=room // 2, rest_cost=0.5
+    )
+    assert again == memory.last_quoted and full_cost(again, room // 2) == len(full)
+
+    with pytest.raises(ValueError, match="full_quote_share"):
+        _chat_memory(archive=True, full_quote_share=0.5)
+    with pytest.raises(ValueError, match="full_quote_share"):
+        _chat_memory(archive=True, quote_cost=0.5, full_quote_share=1.0)

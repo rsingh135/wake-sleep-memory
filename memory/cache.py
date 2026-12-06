@@ -58,6 +58,7 @@ a fact the store has since corrected. ``stats`` adds ``demotions`` and ``promoti
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -167,6 +168,8 @@ def passages(text: str, limit: int = PASSAGE_TOKENS) -> list[str]:
 
 QUOTE_SCOPES = ("shown", "record")
 QUOTES_HEADING = "From the conversations those notes were written from:"
+# Above the quotes that reach the model in a cheaper form than text, when only some do.
+MORE_QUOTES_HEADING = "More from those conversations:"
 
 
 def _in_turns(orders: Sequence[Sequence[int]]) -> list[int]:
@@ -189,8 +192,14 @@ def most_relevant(
     also: Sequence[str] = (),
     searches: Sequence[str] = (),
     search_relevance: Relevance | None = None,
+    full_tokens: int = 0,
+    rest_cost: float = 1.0,
 ) -> list[Passage]:
     """The passages most relevant to ``query`` whose quotes fit the budget, best first.
+
+    A quote costs its tokens, unless ``rest_cost`` is below 1: then the best quotes cost
+    their tokens until ``full_tokens`` are spent on them (:func:`full_cost` says how many
+    quotes that is), and each quote after them costs ``rest_cost`` of its tokens.
 
     ``also`` widens the search without another model call: a passage's score is its relevance
     to the query plus its mean relevance to these texts (the notes recall ranked highest), so
@@ -221,19 +230,37 @@ def most_relevant(
         ranked.append([i for i in order if scores[i] > 0])
     chosen: list[Passage] = []
     taken: set[int] = set()
-    spent = 0
+    spent = 0.0
+    at_full = 0 if rest_cost < 1 else None  # tokens of quotes at full cost; None: all are
     open_ = [iter(order) for order in ranked]
     while open_:
         for search in list(open_):
             i = next((i for i in search if i not in taken), None)
-            cost = approx_tokens(candidates[i].quote) + 1 if i is not None else 0
+            tokens = approx_tokens(candidates[i].quote) + 1 if i is not None else 0
+            full = at_full is None or at_full + tokens <= full_tokens
+            cost = tokens if full else tokens * rest_cost
             if i is None or spent + cost > budget_tokens:
                 open_.remove(search)
                 continue
             taken.add(i)
             chosen.append(candidates[i])
             spent += cost
+            if at_full is not None:
+                # The first quote that does not fit at full cost ends them: the full-cost
+                # quotes are the best ones, not whichever later ones happen to be short.
+                at_full = at_full + tokens if full else full_tokens
     return chosen
+
+
+def full_cost(quoted: Sequence[Passage], full_tokens: int) -> int:
+    """How many of ``quoted`` (best first, as :func:`most_relevant` returns them) fit in
+    ``full_tokens``: the quotes it charged in full when the rest cost less."""
+    spent = 0
+    for count, passage in enumerate(quoted):
+        spent += approx_tokens(passage.quote) + 1
+        if spent > full_tokens:
+            return count
+    return len(quoted)
 
 
 SEARCH_SYSTEM = (
@@ -282,6 +309,8 @@ class CacheMemory(SelfEditMemory):
         search_again: int = 0,
         search_relevance: Relevance | None = None,
         quotes_heading: str = QUOTES_HEADING,
+        quote_cost: float = 1.0,
+        full_quote_share: float = 0.0,
         **selfedit_kwargs: Any,
     ) -> None:
         if policy not in POLICIES:
@@ -320,12 +349,27 @@ class CacheMemory(SelfEditMemory):
         self._search_relevance = search_relevance
         # The line recall puts above its quotes; it should name what the record is made of.
         self._quotes_heading = quotes_heading
+        # What a quote takes from the recall budget, per token of its text. Below 1 when the
+        # quotes reach the model in a cheaper form than text (as images: harness.optical), so
+        # the same budget holds more of them. ``full_quote_share`` of the room for quotes
+        # still goes to the most relevant ones at full cost, to be sent as text: recall puts
+        # those first and the cheaper ones under MORE_QUOTES_HEADING, and ``last_cheap`` is
+        # the cheaper ones.
+        if not 0 < quote_cost <= 1:
+            raise ValueError(f"quote_cost must be above 0 and at most 1, not {quote_cost}")
+        if not 0 <= full_quote_share < 1:
+            raise ValueError(f"full_quote_share must be in [0, 1), not {full_quote_share}")
+        if full_quote_share and quote_cost == 1:
+            raise ValueError("full_quote_share needs a quote_cost below 1")
+        self._quote_cost = quote_cost
+        self._full_quote_share = full_quote_share
         # For studies only: notes this marks are evicted last, whatever the policy. An oracle
         # that knows which notes a later question needs gives the most any policy could keep.
         self.protect: Callable[[MemoryItem], bool] | None = None
         self.archived: list[MemoryItem] = []
         self.raw: dict[str, list[Passage]] = {}
         self.last_quoted: list[Passage] = []  # raw passages the last recall quoted
+        self.last_cheap: list[Passage] = []  # those of them charged at quote_cost
 
     # --- wake: every entry point first lands a sleep that has finished by then --------------
 
@@ -372,16 +416,16 @@ class CacheMemory(SelfEditMemory):
         """Notes from the store and the archive ranked together, then passages of the raw
         record behind the notes shown, ranked against the same query."""
         query = ctx.query_text
-        self.last_quoted = []
+        self.last_quoted, self.last_cheap = [], []
         if not self.items and not self.archived:
             self.last_shown = []
             return ""
-        shown, quoted = self._search(query, (), budget_tokens)
+        shown, quoted, cheap = self._search(query, (), budget_tokens)
         if self._search_again:
-            found = self._found(shown, quoted, ctx.time)
+            found = self._found(shown, quoted, cheap, ctx.time)
             searches = self._ask_what_is_missing(query, found)
             if searches:
-                shown, quoted = self._search(query, searches, budget_tokens)
+                shown, quoted, cheap = self._search(query, searches, budget_tokens)
 
         archived_ids = {item.id for item in self.archived}
         promoted = [item for item in shown if item.id in archived_ids]
@@ -392,15 +436,16 @@ class CacheMemory(SelfEditMemory):
             self.stats["promotions"] += len(promoted)
             self._changed = True
         self._show(shown, ctx.time)
-        self.last_quoted = list(quoted)
-        return self._found(shown, quoted, ctx.time)
+        self.last_quoted, self.last_cheap = list(quoted), list(cheap)
+        return self._found(shown, quoted, cheap, ctx.time)
 
     def _search(
         self, query: str, searches: Sequence[str], budget_tokens: int
-    ) -> tuple[list[MemoryItem], list[Passage]]:
+    ) -> tuple[list[MemoryItem], list[Passage], list[Passage]]:
         """The notes and the raw passages a recall would show for ``query``, and for further
-        ``searches`` taking turns with it. Changes nothing: what is shown is counted, and
-        promoted, by the recall."""
+        ``searches`` taking turns with it; last, those of the passages charged at the lower
+        ``quote_cost``. Changes nothing: what is shown is counted, and promoted, by the
+        recall."""
         pool = [*self.items, *self.archived]
         texts = [item.text for item in pool]
         by = self._search_relevance
@@ -431,22 +476,54 @@ class CacheMemory(SelfEditMemory):
         candidates = [p for b in sorted(batches) for p in self.raw.get(b, [])]
         room = budget_tokens - used - approx_tokens(self._quotes_heading) - 1
         also = [item.text for item in ranked[: self._widen]]
-        quoted = most_relevant(self._relevance, query, candidates, room, also, searches, by)
+        if self._full_quote_share:
+            room -= approx_tokens(MORE_QUOTES_HEADING) + 1
+        full_tokens = int(room * self._full_quote_share)
+        quoted = most_relevant(
+            self._relevance,
+            query,
+            candidates,
+            room,
+            also,
+            searches,
+            by,
+            full_tokens=full_tokens,
+            rest_cost=self._quote_cost,
+        )
+        cheap = quoted[full_cost(quoted, full_tokens) :] if self._quote_cost < 1 else []
         if quoted:
-            used = budget_tokens - room + sum(approx_tokens(p.quote) + 1 for p in quoted)
+            tokens = {id(p): approx_tokens(p.quote) + 1 for p in quoted}
+            reduced = sum(tokens[id(p)] for p in cheap)
+            full = sum(tokens.values()) - reduced
+            headings = approx_tokens(self._quotes_heading) + 1
+            if self._full_quote_share:
+                headings += approx_tokens(MORE_QUOTES_HEADING) + 1
+            used += headings + full + math.ceil(reduced * self._quote_cost)
         take_notes(budget_tokens)
-        return shown, quoted
+        return shown, quoted, cheap
 
-    def _found(self, shown: Sequence[MemoryItem], quoted: Sequence[Passage], at: datetime) -> str:
-        """What a recall shows: the notes, then the quotes in the order they were said."""
+    def _found(
+        self,
+        shown: Sequence[MemoryItem],
+        quoted: Sequence[Passage],
+        cheap: Sequence[Passage],
+        at: datetime,
+    ) -> str:
+        """What a recall shows: the notes, then the quotes in the order they were said. When
+        only some quotes are charged at the lower cost, those come last under their own
+        heading, so whoever sends them in the cheaper form can tell them apart."""
         notes = list(shown)
         if self._dated:
             notes.sort(key=lambda item: self._span(item) or (at, at))
         lines = "\n".join(self._line(item) for item in notes)
         if not quoted:
             return lines
+        later = {id(p) for p in cheap} if self._full_quote_share else set()
         said = sorted(quoted, key=lambda p: (p.start, p.index))
-        return "\n".join([lines, self._quotes_heading, *(p.quote for p in said)])
+        found = [lines, self._quotes_heading, *(p.quote for p in said if id(p) not in later)]
+        if later:
+            found += [MORE_QUOTES_HEADING, *(p.quote for p in said if id(p) in later)]
+        return "\n".join(found)
 
     def _ask_what_is_missing(self, query: str, found: str) -> list[str]:
         """Further searches the model asks for after seeing what the first one found."""

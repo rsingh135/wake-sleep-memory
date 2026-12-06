@@ -24,6 +24,32 @@ from memory.selfedit import SelfEditMemory
 SESSIONS_HEADING = "Past conversations (oldest first)"
 NOTES_HEADING = "Your notes from past conversations"
 PASSAGES_HEADING = "Passages from past conversations (oldest first)"
+# What a quote shown as an image costs of the recall budget, per token of its text. Measured
+# on Qwen3.6 with harness.optical's rendering (scripts/optical_kill_test.py): 755 billed
+# tokens for pages of 1,455 ruler tokens, so 0.52; rounded up so the images do not run over.
+OPTICAL_QUOTE_COST = 0.55
+# Verdana at 14px: 0.67 over the same pages (image patches by the billing rule, not billed).
+OPTICAL_14PX_COST = 0.72
+# 12px with one image per day and the day in text above each: 0.60 over the quotes drawn for
+# 60 dev questions (patches by the billing rule plus the captions, not billed).
+OPTICAL_BY_DAY_COST = 0.62
+
+
+@dataclass(frozen=True)
+class QuoteImages:
+    """How a condition sends recalled quotes to the answering model as images of text.
+
+    ``cost`` is what such a quote takes from the recall budget per token of its text, for
+    this rendering on the model it was measured on. ``text_share`` of the room for quotes
+    still goes to the most relevant ones as text. ``by_day`` draws one image per day of
+    conversation with the day in text above it, so the dates, which a model misreads first,
+    are exact. ``careful`` adds a line on reading the images to the prompt."""
+
+    cost: float = OPTICAL_QUOTE_COST
+    px: int = 12
+    text_share: float = 0.0
+    by_day: bool = False
+    careful: bool = False
 
 
 class Condition(Protocol):
@@ -213,11 +239,18 @@ class MemoryHarness:
         store_budget: int,
         *,
         oracle: bool = False,
+        quotes_as_images: QuoteImages | None = None,
+        show_work: bool = False,
     ) -> None:
         self.name = name
         self._make_memory = make_memory
         self._store_budget = store_budget
         self._oracle = oracle
+        # How the answering model is sent recalled quotes as images of text; None: as text.
+        self.quotes_as_images = quotes_as_images
+        # The answer prompt ends by asking for the dated facts and the working before the
+        # answer, and repeats that what the record does not say is not to be guessed.
+        self.show_work = show_work
 
     def remember(self, instance: Instance) -> SelfEditMemory:
         memory = self._make_memory()
@@ -289,6 +322,9 @@ def _memory(
     again: bool = False,
     keyword: bool = False,
     oracle: bool = False,
+    optical: QuoteImages | None = None,
+    suffix: str = "",
+    worked: bool = False,
 ) -> ConditionFactory:
     """``dense`` ranks recall by sentence embeddings instead of character overlap. ``record``
     lets recall quote from the whole raw record, with a quarter of the budget for notes.
@@ -297,7 +333,10 @@ def _memory(
     weeks ago") to a date when they are written. ``again`` shows the model what the first search
     found and lets it ask for up to two more searches before the recall is put together;
     ``keyword`` ranks those searches by keyword match (BM25) instead of by the measure the
-    question is ranked by."""
+    question is ranked by. ``optical`` sends quotes to the answering model as images of text,
+    which cost it fewer tokens than the text does, so the same budget holds more quotes;
+    ``suffix`` names the variant of it. ``worked`` ends the answer prompt by asking for the
+    facts used and the working before the answer."""
     name = "-".join(
         ["memory", policy]
         + ["archive"] * archive
@@ -309,6 +348,9 @@ def _memory(
         + ["again"] * again
         + ["keyword"] * keyword
         + ["oracle"] * oracle
+        + ["optical"] * (optical is not None)
+        + [suffix] * bool(suffix)
+        + ["worked"] * worked
     )
     recall: dict[str, object] = {}
     if dense:
@@ -323,6 +365,9 @@ def _memory(
         recall["search_again"] = 2
     if keyword:
         recall["search_relevance"] = KeywordRelevance()
+    if optical:
+        recall["quote_cost"] = optical.cost
+        recall["full_quote_share"] = optical.text_share
 
     def make(llm: LLM, model: str, store_budget: int, effort: str | None = None) -> Condition:
         return MemoryHarness(
@@ -341,6 +386,8 @@ def _memory(
             ),
             store_budget,
             oracle=oracle,
+            quotes_as_images=optical,
+            show_work=worked,
         )
 
     return make
@@ -385,6 +432,69 @@ CONDITIONS: dict[str, ConditionFactory] = {
     ),
     "memory-lru-archive-dense-record-widen-dated": _memory(
         "lru", archive=True, dense=True, record=True, widen=True, dated=True
+    ),
+    # The quotes sent as images of text, about twice as many of them for the same tokens.
+    "memory-lru-archive-dense-record-optical": _memory(
+        "lru", archive=True, dense=True, record=True, optical=QuoteImages()
+    ),
+    # A larger font: fewer extra quotes, each easier to read.
+    "memory-lru-archive-dense-record-optical-14px": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(cost=OPTICAL_14PX_COST, px=14),
+        suffix="14px",
+    ),
+    # The most relevant quotes as text and only the rest as images, one image per day.
+    "memory-lru-archive-dense-record-optical-head": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(cost=OPTICAL_BY_DAY_COST, text_share=0.4, by_day=True, careful=True),
+        suffix="head",
+    ),
+    # The same quotes as the text condition, charged as text and sent as images: the prompt
+    # is smaller, not the recall larger.
+    "memory-lru-archive-dense-record-optical-same": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(cost=1.0),
+        suffix="same",
+    ),
+    "memory-lru-archive-dense-record-optical-14px-same": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(cost=1.0, px=14),
+        suffix="14px-same",
+    ),
+    "memory-lru-archive-dense-record-optical-same-worked": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(cost=1.0),
+        suffix="same",
+        worked=True,
+    ),
+    # The pair that asks for the working: a model sent images answers in fewer words, and
+    # with them works out fewer dates and admits less often that the record does not say.
+    "memory-lru-archive-dense-record-worked": _memory(
+        "lru", archive=True, dense=True, record=True, worked=True
+    ),
+    "memory-lru-archive-dense-record-optical-head-worked": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(cost=OPTICAL_BY_DAY_COST, text_share=0.4, by_day=True, careful=True),
+        suffix="head",
+        worked=True,
     ),
     # Plain retrieval over the raw history at the same budget: no notes, no model calls.
     "retrieval-lexical": lambda llm, model, store_budget, effort=None: Retrieval(

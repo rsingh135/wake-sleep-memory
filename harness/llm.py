@@ -7,6 +7,7 @@ covers the full request, so changing a prompt or model invalidates exactly what 
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -15,10 +16,10 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from pydantic import BaseModel
 
@@ -78,7 +79,14 @@ class LLM(Protocol):
         max_tokens: int = 2048,
         effort: str | None = None,
         tag: str = "",
-    ) -> Completion: ...
+        images: Sequence[bytes] = (),
+        after_images: str = "",
+        captions: Sequence[str] = (),
+    ) -> Completion:
+        """``images`` (PNG) follow ``prompt`` in the user's turn, and ``after_images`` follows
+        them. ``captions``, one per image, are text put right before each image. Only models
+        that read images take them."""
+        ...
 
 
 def request_key(payload: dict[str, Any]) -> str:
@@ -156,7 +164,12 @@ class AnthropicLLM:
         max_tokens: int = 2048,
         effort: str | None = None,
         tag: str = "",
+        images: Sequence[bytes] = (),
+        after_images: str = "",
+        captions: Sequence[str] = (),
     ) -> Completion:
+        if images or after_images or captions:
+            raise NotImplementedError("images are only sent to OpenAI-compatible endpoints")
         params: dict[str, Any] = {
             "model": model,
             "max_tokens": max_tokens,
@@ -262,6 +275,34 @@ def unwrap_schema_echo(text: str, schema: dict[str, Any]) -> str:
     return text
 
 
+class _Turn(NamedTuple):
+    """One request's words and images, apart from the form either API wants them in."""
+
+    system: str
+    prompt: str
+    images: tuple[bytes, ...]
+    after_images: str
+    captions: tuple[str, ...] = ()
+
+    def parts(self, text: str, image: Callable[[bytes], dict[str, Any]]) -> list[dict[str, Any]]:
+        """The user's turn as content parts: the prompt, each image under its caption if it
+        has one, and what follows the images. ``text`` is the API's name for a text part."""
+        said = [{"type": text, "text": self.prompt}]
+        for k, png in enumerate(self.images):
+            if self.captions:
+                said.append({"type": text, "text": self.captions[k]})
+            said.append(image(png))
+        return [*said, {"type": text, "text": self.after_images}]
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _data_url(png: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
 class OpenAICompatLLM:
     """Any model behind an OpenAI-compatible chat endpoint (open models, hosted or local).
 
@@ -302,19 +343,35 @@ class OpenAICompatLLM:
         max_tokens: int = 2048,
         effort: str | None = None,
         tag: str = "",
+        images: Sequence[bytes] = (),
+        after_images: str = "",
+        captions: Sequence[str] = (),
     ) -> Completion:
+        if images and schema:
+            raise ValueError("a schema is asked for at the end of the prompt: not with images")
+        if after_images and not images:
+            raise ValueError("after_images without images: put the text in the prompt")
+        if captions and len(captions) != len(images):
+            raise ValueError(f"{len(captions)} captions for {len(images)} images: one each")
         if schema:
             prompt += (
                 "\n\nReply with one JSON object and nothing else, matching this JSON schema:\n"
                 + json.dumps(schema, ensure_ascii=False)
             )
+        # Without images the user's turn is the prompt alone, as it always was, so requests
+        # cached before images existed are still found. With them the key holds each image's
+        # hash in place of its bytes.
+        turn = _Turn(system, prompt, tuple(images), after_images, tuple(captions))
+        user: Any = prompt
+        if images:
+            user = turn.parts("text", lambda i: {"type": "image", "sha256": _sha256(i)})
         params: dict[str, Any] = {
             "model": model,
             "max_tokens": max_tokens,
             "temperature": 0,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
+                {"role": "user", "content": user},
             ],
         }
         if effort:
@@ -331,9 +388,9 @@ class OpenAICompatLLM:
         # replies are never cached.
         sent = {**params, "max_tokens": max_tokens + REASONING_ROOM.get(effort or "", 0)}
         if self._service_tier in BACKGROUND_TIERS:
-            raw, stop_reason, usage = self._background(sent)
+            raw, stop_reason, usage = self._background(sent, turn)
         else:
-            raw, stop_reason, usage = self._chat(sent)
+            raw, stop_reason, usage = self._chat(sent, turn)
         text = _THINK.sub("", raw).strip()
         completion = Completion(
             text=unwrap_schema_echo(extract_json(text), schema) if schema else text,
@@ -346,8 +403,14 @@ class OpenAICompatLLM:
             self._cache.put(key, completion)
         return completion
 
-    def _chat(self, params: dict[str, Any]) -> tuple[str, str | None, Usage]:
+    def _chat(self, params: dict[str, Any], turn: _Turn) -> tuple[str, str | None, Usage]:
         tier = {"service_tier": self._service_tier} if self._service_tier else {}
+        if turn.images:
+            content = turn.parts(
+                "text", lambda i: {"type": "image_url", "image_url": {"url": _data_url(i)}}
+            )
+            messages = [params["messages"][0], {"role": "user", "content": content}]
+            params = {**params, "messages": messages}
         response = self._client.chat.completions.create(**params, **tier)
         choice = response.choices[0]
         u = response.usage
@@ -360,12 +423,17 @@ class OpenAICompatLLM:
             ),
         )
 
-    def _background(self, params: dict[str, Any]) -> tuple[str, str | None, Usage]:
+    def _background(self, params: dict[str, Any], turn: _Turn) -> tuple[str, str | None, Usage]:
         """The same request through the Responses API in background mode, polled to the end."""
-        system, user = (m["content"] for m in params["messages"])
+        user: Any = turn.prompt
+        if turn.images:
+            content = turn.parts(
+                "input_text", lambda i: {"type": "input_image", "image_url": _data_url(i)}
+            )
+            user = [{"role": "user", "content": content}]
         request: dict[str, Any] = {
             "model": params["model"],
-            "instructions": system,
+            "instructions": turn.system,
             "input": user,
             "max_output_tokens": params["max_tokens"],
             "temperature": params["temperature"],

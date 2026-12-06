@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -39,6 +40,7 @@ from longmemeval.conditions import (
     Condition,
     MemoryHarness,
     MemoryTrace,
+    QuoteImages,
 )
 from longmemeval.loader import (
     DATA_DIR,
@@ -52,6 +54,7 @@ from longmemeval.loader import (
     subsample,
 )
 from memory.base import approx_tokens
+from memory.cache import MORE_QUOTES_HEADING, QUOTES_HEADING
 
 SYSTEM = (
     "You are an assistant with a record of your past conversations with one user. Answer "
@@ -74,14 +77,88 @@ class Answer(BaseModel):
     trace: MemoryTrace | None = None  # memory-* conditions: how far the evidence got
 
 
-def build_prompt(instance: Instance, history: str, heading: str = SESSIONS_HEADING) -> str:
+SHOW_WORK = (
+    "First list the dated facts from the record that you are using, then work out the answer "
+    "from them. If the record does not say what is asked, say that you do not have that "
+    "information."
+)
+
+
+def _asked(instance: Instance, show_work: bool = False) -> str:
     return "\n\n".join(
         [
-            f"## {heading}\n" + (history or "(none)"),
             f"## Today\n{instance.question_date:%Y-%m-%d (%a) %H:%M}",
             "## Question\n" + instance.question,
+            *(["## How to answer\n" + SHOW_WORK] * show_work),
         ]
     )
+
+
+def build_prompt(
+    instance: Instance, history: str, heading: str = SESSIONS_HEADING, show_work: bool = False
+) -> str:
+    return f"## {heading}\n" + (history or "(none)") + "\n\n" + _asked(instance, show_work)
+
+
+IMAGES_NOTE = " The passages are in the images that follow, in the order they were said."
+MORE_IMAGES_NOTE = " These are in the images that follow, in the order they were said."
+BY_DAY_NOTE = " Each image holds one day, named above it."
+CAREFUL_NOTE = (
+    " Read numbers, names and dates in the images exactly as written. Where two passages "
+    "disagree, the later one is current."
+)
+MAX_IMAGES = 8  # the most the endpoint's models take in one request
+_DAY = re.compile(r"> (\d{4}-\d{2}-\d{2}) ")
+
+
+def _by_day(quotes: list[str]) -> list[tuple[str, list[str]]]:
+    """Quote lines grouped by the day each opens with; a line without one stays with the
+    lines before it."""
+    days: list[tuple[str, list[str]]] = []
+    for line in quotes:
+        said = _DAY.match(line)
+        if said and (not days or days[-1][0] != said[1]):
+            days.append((said[1], []))
+        if not days:
+            days.append(("", []))
+        days[-1][1].append(line)
+    return days
+
+
+def build_optical_prompt(
+    instance: Instance, history: str, heading: str, how: QuoteImages, show_work: bool = False
+) -> tuple[str, list[bytes], list[str], str]:
+    """The answer prompt with recalled quotes as images: the text before the images, the
+    images, a caption for each (none unless ``how.by_day``), and the text after them. The
+    quotes drawn are those under the recall's second heading when it has one, and all of
+    them otherwise. A recall without quotes has no images, and its prompt is
+    :func:`build_prompt`'s."""
+    from harness import optical
+
+    cut, note = MORE_QUOTES_HEADING, MORE_IMAGES_NOTE
+    text, found, quotes = history.partition(f"\n{cut}\n")
+    if not found:
+        cut, note = QUOTES_HEADING, IMAGES_NOTE
+        text, found, quotes = history.partition(f"\n{cut}\n")
+    if not found:
+        return build_prompt(instance, history, heading, show_work), [], [], ""
+    note += BY_DAY_NOTE * how.by_day + CAREFUL_NOTE * how.careful
+    before = f"## {heading}\n{text or '(none)'}\n{cut}{note}"
+    days = _by_day(quotes.split("\n")) if how.by_day else [("", quotes.split("\n"))]
+    while True:
+        images: list[bytes] = []
+        captions: list[str] = []
+        for day, lines in days:
+            drawn = optical.render_png(lines, px=how.px)
+            images += drawn
+            captions += [f"{day}:"] * len(drawn)
+        if len(images) <= MAX_IMAGES or len(days) == 1:
+            break
+        # Too many images: the two neighbouring days with the fewest lines share one.
+        k = min(range(len(days) - 1), key=lambda k: len(days[k][1]) + len(days[k + 1][1]))
+        merged = (f"{days[k][0]}, {days[k + 1][0]}", days[k][1] + days[k + 1][1])
+        days[k : k + 2] = [merged]
+    return before, images, captions if how.by_day else [], _asked(instance, show_work)
 
 
 def answer(
@@ -99,13 +176,25 @@ def answer(
         history, trace = condition.recall(instance, history_budget)
     else:
         history = condition.history(instance, history_budget)
+    show_work = getattr(condition, "show_work", False)
+    prompt = build_prompt(instance, history, condition.heading, show_work)
+    shown: dict[str, object] = {}
+    how = getattr(condition, "quotes_as_images", None)
+    if how is not None:
+        optical = build_optical_prompt(instance, history, condition.heading, how, show_work)
+        if optical[1]:
+            prompt, images, captions, after = optical
+            shown = {"images": images, "after_images": after}
+            if captions:
+                shown["captions"] = captions
     completion = llm.complete(
         model=model,
         system=SYSTEM,
-        prompt=build_prompt(instance, history, condition.heading),
+        prompt=prompt,
         max_tokens=max_tokens,
         effort=effort,
         tag="lme_answer",
+        **shown,
     )
     return Answer(
         question_id=instance.question_id,
