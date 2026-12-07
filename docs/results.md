@@ -4,6 +4,90 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-07: optical memory when the answering model reasons, dev and held-out
+
+Follow-up to the 2026-12-05 entry, which ran everything at effort `minimal`. Same conditions,
+unchanged, with the answers at effort `medium` and no added prompt line. Qwen3.6-35B-A3B,
+variant `s`, 2,000 / 2,000, tier `flex`, same Opus 5.5 judge, one answer per question per run.
+
+### Dev 150 (set `160d15d13ba2`), notes and answers at `medium`
+
+Notes are the cached ones of the 2026-12-02 `medium` harness run. The text harness was
+answered again past the response cache, so the comparison is same-day and has a noise
+estimate.
+
+| Condition | Billed input | Output tokens | Accuracy [95% CI] | Temporal (40) | Abstention (12) |
+|---|---|---|---|---|---|
+| `memory-lru-archive-dense-record` (text), 2026-12-02 | 2,218 | 1,135 | 0.813 [0.747, 0.873] | 0.775 | 10 |
+| the same, answers rerun past the cache | 2,218 | 1,122 | 0.813 [0.753, 0.873] | 0.775 | 11 |
+| `-optical-same` (the text arm's quotes at 12px) | 1,453 | 1,494 | 0.840 [0.773, 0.893] | 0.775 | 11 |
+| `-optical-head` (best quotes as text, more as images) | 2,165 | 1,353 | 0.860 [0.800, 0.913] | 0.825 | 11 |
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| text rerun vs text | 4 / 4 | 0.000 [-0.033, +0.040] | 1.0 |
+| `-optical-same` vs text rerun | 9 / 5 | +0.027 [-0.020, +0.073] | 0.42 |
+| `-optical-head` vs text rerun | 10 / 3 | +0.047 [0.000, +0.093] | 0.09 |
+| `-optical-head` vs text (2026-12-02) | 11 / 4 | +0.047 [0.000, +0.100] | 0.12 |
+| `-optical-same` at `medium` vs at `minimal` | 19 / 6 | +0.087 [+0.027, +0.153] | 0.015 |
+| `-optical-head` at `medium` vs at `minimal` | 21 / 8 | +0.087 [+0.020, +0.153] | 0.024 |
+
+### Held-out 350 (set `4bdebd0c6aa9`), answers at `medium`, notes at `minimal`
+
+The conditions were fixed on dev before this run. The notes are the cached `minimal` ones of
+the 2026-12-03 held-out run (`--note-effort minimal`, new flag): writing them again at
+`medium` was estimated at $15 to $18. So this is not the dev setup exactly; both arms share
+the same notes, and the text row at `minimal` is the 2026-12-03 run.
+
+| Condition | Accuracy [95% CI] | Evidence turns quoted |
+|---|---|---|
+| text harness, answers at `minimal` (2026-12-03) | 0.803 [0.760, 0.843] | n/a |
+| text harness, answers at `medium` | 0.851 [0.814, 0.889] | 428 of 629 |
+| `-optical-head`, answers at `medium` | 0.871 [0.834, 0.906] | 467 of 629 |
+
+| Question type (n) | text `medium` | `-optical-head` `medium` |
+|---|---|---|
+| single-session-user (49) | 0.959 | 0.959 |
+| single-session-assistant (39) | 0.949 | 0.923 |
+| single-session-preference (21) | 0.571 | 0.619 |
+| multi-session (93) | 0.753 | 0.785 |
+| temporal-reasoning (93) | 0.903 | 0.892 |
+| knowledge-update (55) | 0.873 | 0.964 |
+| answerable (332) | 0.852 | 0.870 |
+| abstention (18) | 0.833 | 0.889 |
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| `-optical-head` vs text, both `medium` | 16 / 9 | +0.020 [-0.009, +0.049] | 0.23 |
+| text at `medium` vs text at `minimal` | 27 / 10 | +0.049 [+0.017, +0.083] | 0.008 |
+| `-optical-head` at `medium` vs text at `minimal` | 36 / 12 | +0.069 [+0.031, +0.109] | 0.001 |
+
+- **With reasoning the image side effect goes away.** At `minimal` the image arms answered
+  tersely, skipped date arithmetic and guessed where they should decline (2026-12-05). At
+  `medium`, with no change to the prompt, temporal questions go from 0.500 to 0.775 and 0.825
+  on dev (24 gained, 0 lost over the two arms) and abstention is back to 11 of 12.
+- **Optical is then ahead of text, by a little, and not significantly:** +4.7 points on dev
+  (p = 0.09), +2.0 held-out (p = 0.23). The direction is the same in both; the held-out gain
+  is in knowledge-update (5 gained, 0 lost) and multi-session (6 / 3). It quotes more of the
+  evidence for the same input tokens (467 against 428 evidence turns held-out).
+- **It is not cheaper at `medium`.** Qwen reasons 20 to 30% longer when images are in the
+  prompt and output costs 8 times input, so a question costs about 15% more ($0.65 against
+  $0.57 per 1,000 on dev) even where the input is a third smaller.
+- **Answering at `medium` from notes written at `minimal` is worth 5 points held-out**
+  (27 gained, 10 lost, p = 0.008), mostly temporal (12 / 2) and multi-session (10 / 3). No
+  note is rewritten, so this costs only the answering model's reasoning.
+- The prompt line of 2026-12-05 that asks for the working does at `minimal` about what
+  `medium` does without it (text harness on dev: 0.807 with the line, 0.813 at `medium`). It
+  is a reader prompt shaped by this benchmark's date questions, not part of the memory, and
+  is not adopted.
+- Noise: the dev rerun flipped 8 of 150 verdicts, net zero. The optical arms were each run
+  once.
+- Limits: one model. Dev and held-out differ in the effort the notes were written at.
+  `-optical-head` changes three things at once (text head, an image per day, a line on
+  reading). The discount is this endpoint's per-pixel billing.
+- Cost: dev runs about $0.30, held-out $0.42.
+
+
 ## 2026-12-05: recalled quotes sent as images of text (optical memory), Qwen dev
 
 Question: the endpoint bills an image by its pixels, and a page of text drawn small costs

@@ -338,7 +338,15 @@ def main(
         typer.Option(
             help="Reasoning effort of the answering model (e.g. minimal, low, medium); "
             "the server's default when left out. memory-* conditions write and rewrite "
-            "their notes at the same effort."
+            "their notes at the same effort unless --note-effort says otherwise."
+        ),
+    ] = None,
+    note_effort: Annotated[
+        str | None,
+        typer.Option(
+            help="memory-* conditions: reasoning effort the notes are written at, when it is "
+            "not the answering model's. Lets a run answer at one effort from notes written "
+            "(and cached) at another."
         ),
     ] = None,
     max_tokens: Annotated[
@@ -380,7 +388,7 @@ def main(
         answers = run(
             llm,
             instances,
-            CONDITIONS[condition](llm, model, store_budget, effort),
+            CONDITIONS[condition](llm, model, store_budget, note_effort or effort),
             model=model,
             history_budget=history_budget,
             workers=workers,
@@ -404,6 +412,7 @@ def main(
                 "variant": variant,
                 "model": model,
                 "effort": effort,
+                "note_effort": note_effort or effort if condition.startswith("memory-") else None,
                 "max_tokens": max_tokens,
                 "service_tier": None if is_claude(model) else env_value(OPENAI_COMPAT_TIER),
                 "split": split_name,
