@@ -4,6 +4,38 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-08: a second held-out draw of `-optical-head`
+
+The held-out `-optical-head` run of 2026-12-07, answered again past the response cache.
+Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier `flex`, answers at `medium`, the cached
+`minimal` notes, same Opus 5.5 judge, held-out 350 (set `4bdebd0c6aa9`).
+
+| Condition | Draw 1 | Draw 2 [95% CI] | Verdicts that flipped |
+|---|---|---|---|
+| text harness with reasoning | 0.851 (`medium`) | 0.843 [0.806, 0.880] (`high`) | 4 up, 7 down |
+| `-optical-head` | 0.871 | 0.871 [0.837, 0.906] | 7 up, 7 down |
+
+| `-optical-head` vs text | Gained / lost | Difference | Exact McNemar p |
+|---|---|---|---|
+| draw 1 vs text `medium` | 16 / 9 | +0.020 | 0.23 |
+| draw 1 vs text `high` | 16 / 6 | +0.029 | 0.052 |
+| draw 2 vs text `medium` | 18 / 11 | +0.020 | 0.27 |
+| draw 2 vs text `high` | 19 / 9 | +0.029 | 0.087 |
+| mean of both draws, each arm | | +0.024 [0.000, +0.050] | |
+
+- **The held-out lead repeats at the same size:** 0.871 twice against 0.851 and 0.843, ahead
+  in all four pairings by 2.0 to 2.9 points, none significant alone.
+- **Averaged over both draws the difference is +2.4 points with an interval that reaches
+  zero** (paired bootstrap over questions, 10,000 resamples; 3% of them at or below zero).
+- Questions `-optical-head` got right in both draws and text wrong in both: 9 (multi-session
+  4, knowledge-update 3, two others). The reverse: 5.
+- Limits: the averaged comparison was chosen after seeing the first three runs; the second
+  text draw is the `high` run, which behaves as `medium` on this endpoint (entry below) but
+  is not a rerun under the same label; the four pairings share runs and are not independent
+  tests; one model.
+- One answer in the rerun was cut off (counted wrong). Cost: $0.22.
+
+
 ## 2026-12-08: optical memory at `medium`: reruns, what each part of `-optical-head` is worth, and effort `high`
 
 Three follow-ups to the 2026-12-07 entry. Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier
