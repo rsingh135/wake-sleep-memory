@@ -455,6 +455,35 @@ CONDITIONS: dict[str, ConditionFactory] = {
         optical=QuoteImages(cost=OPTICAL_BY_DAY_COST, text_share=0.4, by_day=True, careful=True),
         suffix="head",
     ),
+    # ``-optical-head`` with one of its three parts taken away, to tell which of them counts.
+    # No text head: every quote is in an image.
+    "memory-lru-archive-dense-record-optical-head-no-text": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(cost=OPTICAL_BY_DAY_COST, by_day=True, careful=True),
+        suffix="head-no-text",
+    ),
+    # No image per day: the images are filled top to bottom, which costs less (the constant
+    # is the plain one), so this arm also quotes a little more.
+    "memory-lru-archive-dense-record-optical-head-no-days": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(text_share=0.4, careful=True),
+        suffix="head-no-days",
+    ),
+    # No line on reading the images exactly.
+    "memory-lru-archive-dense-record-optical-head-no-line": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(cost=OPTICAL_BY_DAY_COST, text_share=0.4, by_day=True),
+        suffix="head-no-line",
+    ),
     # The same quotes as the text condition, charged as text and sent as images: the prompt
     # is smaller, not the recall larger.
     "memory-lru-archive-dense-record-optical-same": _memory(

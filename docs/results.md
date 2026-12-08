@@ -4,6 +4,75 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-08: optical memory at `medium`: reruns, what each part of `-optical-head` is worth, and effort `high`
+
+Three follow-ups to the 2026-12-07 entry. Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier
+`flex`, same Opus 5.5 judge. Dev runs use the cached `medium` notes, the held-out run the
+cached `minimal` ones, as before.
+
+### Reruns of the optical arms (dev 150, answers again past the response cache)
+
+| Condition | First run | Rerun [95% CI] | Verdicts that flipped |
+|---|---|---|---|
+| text harness (2026-12-07) | 0.813 | 0.813 [0.753, 0.873] | 4 up, 4 down |
+| `-optical-same` | 0.840 | 0.827 [0.767, 0.887] | 3 up, 5 down |
+| `-optical-head` | 0.860 | 0.860 [0.800, 0.913] | 3 up, 3 down |
+
+| Comparison (reruns) | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| `-optical-head` vs text | 12 / 5 | +0.047 [-0.007, +0.100] | 0.14 |
+| `-optical-same` vs text | 7 / 5 | +0.013 [-0.033, +0.060] | 0.77 |
+| `-optical-head` vs `-optical-same` | 9 / 4 | +0.033 [-0.013, +0.080] | 0.27 |
+
+### `-optical-head` with one part taken away (dev 150, one run each)
+
+`-optical-head-no-text` puts every quote in an image, `-no-days` fills the images top to
+bottom instead of one per day, `-no-line` drops the line on reading the images exactly.
+Gained / lost is against the first `-optical-head` run; against its rerun the counts are
+5 / 10, 3 / 8 and 3 / 6.
+
+| Condition | Billed input | Output tokens | Accuracy [95% CI] | Temporal (40) | Gained / lost | p |
+|---|---|---|---|---|---|---|
+| `-optical-head` | 2,165 | 1,353 | 0.860 [0.800, 0.913] | 0.825 | | |
+| `-optical-head-no-line` | 2,141 | 1,218 | 0.840 [0.780, 0.900] | 0.800 | 4 / 7 | 0.55 |
+| `-optical-head-no-text` | 2,050 | 1,697 | 0.827 [0.767, 0.887] | 0.725 | 5 / 10 | 0.30 |
+| `-optical-head-no-days` | 2,134 | 1,399 | 0.827 [0.760, 0.887] | 0.750 | 2 / 7 | 0.18 |
+| text harness (rerun) | 2,218 | 1,122 | 0.813 [0.753, 0.873] | 0.775 | | |
+
+### Effort `high` (text harness)
+
+| Questions | `medium` | `high` [95% CI] | Gained / lost | p | Output tokens, `medium` / `high` |
+|---|---|---|---|---|---|
+| dev 150 | 0.813 | 0.820 [0.760, 0.880] | 3 / 2 | 1.0 | 1,122 / 1,091 |
+| held-out 350 | 0.851 | 0.843 [0.806, 0.880] | 4 / 7 | 0.55 | 1,147 / 1,159 |
+
+| Held-out comparison against the `high` run | Gained / lost | Difference [95% CI] | p |
+|---|---|---|---|
+| text at `high` vs text at `minimal` | 26 / 12 | +0.040 [+0.006, +0.074] | 0.034 |
+| `-optical-head` at `medium` vs text at `high` | 16 / 6 | +0.029 [+0.003, +0.057] | 0.052 |
+
+- **The `-optical-head` gain on dev repeats:** 0.860 in both runs against 0.813 in both text
+  runs, +4.7 points, p = 0.09 and 0.14. `-optical-same` is a tie with text (1 to 3 points)
+  at a third less input.
+- **No one part of `-optical-head` carries it.** Each removal lands between the text harness
+  and the whole condition, none significantly below it. The text head and the image per day
+  are each worth about 3 points here and the reading line about 2; without the text head or
+  the days it is the temporal questions that go (0.825 to 0.725 and 0.750). On 150
+  questions these sizes are an indication only.
+- **`high` is not a higher effort for this model on this endpoint.** It is sent, and Qwen
+  reasons no longer than at `medium` and scores the same, so its thinking looks on or off.
+  Whether more reasoning than `medium` helps needs another model.
+- **The two `high` runs therefore serve as second draws of the text harness with reasoning.**
+  Held-out, reasoning against none is +4.0 points (p = 0.034) after +4.9 (p = 0.008), and
+  `-optical-head` is ahead of this draw too (16 / 6) as of the first (16 / 9). The optical
+  run is the same one in both, so these are not two independent tests.
+- Cut-off answers (the reasoning used all its room, counted wrong): 2 in `-no-text`, 1 in
+  `-no-line`, 1 in the `-optical-same` rerun, none elsewhere.
+- Limits: one model; ablation arms run once; `-no-days` is billed at the plain image rate, so
+  it also quotes a little more than the condition it is compared with.
+- Cost: about $0.80 for the eight runs.
+
+
 ## 2026-12-07: optical memory when the answering model reasons, dev and held-out
 
 Follow-up to the 2026-12-05 entry, which ran everything at effort `minimal`. Same conditions,

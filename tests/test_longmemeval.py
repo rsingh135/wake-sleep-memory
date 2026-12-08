@@ -1,9 +1,15 @@
+import dataclasses
 import json
 from pathlib import Path
 
 import pytest
 
-from longmemeval.conditions import CONDITIONS, QuoteImages, newest_that_fit
+from longmemeval.conditions import (
+    CONDITIONS,
+    OPTICAL_QUOTE_COST,
+    QuoteImages,
+    newest_that_fit,
+)
 from longmemeval.judge import Judged, judge, judge_prompt, parse_verdict, rule_for, summarize
 from longmemeval.loader import (
     QUESTION_TYPES,
@@ -809,7 +815,6 @@ def test_answer_passes_images_only_for_a_condition_that_shows_quotes_as_images()
 
 
 def test_the_optical_condition_buys_more_quotes_and_asks_for_images() -> None:
-    from longmemeval.conditions import OPTICAL_QUOTE_COST
 
     plain = CONDITIONS["memory-lru-archive-dense-record"](_NoteTaker(), "m", 1000)
     optical = CONDITIONS["memory-lru-archive-dense-record-optical"](_NoteTaker(), "m", 1000)
@@ -868,3 +873,17 @@ def test_a_worked_condition_ends_the_prompt_asking_for_the_working_with_or_witho
         condition = CONDITIONS[worked](_NoteTaker(), "m", 1000)
         assert condition.name == worked and condition.show_work
     assert not CONDITIONS[name](_NoteTaker(), "m", 1000).show_work
+
+
+def test_each_part_of_the_optical_head_condition_can_be_taken_away():
+    name = "memory-lru-archive-dense-record-optical-head"
+    whole = CONDITIONS[name](_NoteTaker(), "m", 1000).quotes_as_images
+    assert (whole.text_share, whole.by_day, whole.careful) == (0.4, True, True)
+    for part, changed in (
+        ("no-text", {"text_share": 0.0}),
+        ("no-days", {"by_day": False, "cost": OPTICAL_QUOTE_COST}),
+        ("no-line", {"careful": False}),
+    ):
+        condition = CONDITIONS[f"{name}-{part}"](_NoteTaker(), "m", 1000)
+        assert condition.name == f"{name}-{part}"
+        assert condition.quotes_as_images == dataclasses.replace(whole, **changed)
