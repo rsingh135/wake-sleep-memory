@@ -33,6 +33,10 @@ OPTICAL_14PX_COST = 0.72
 # 12px with one image per day and the day in text above each: 0.60 over the quotes drawn for
 # 60 dev questions (patches by the billing rule plus the captions, not billed).
 OPTICAL_BY_DAY_COST = 0.62
+# The same layout at 14px, the smallest DeepSeek-V4.1-Flash reads back as well as text, on
+# that model: 0.65 billed (images and captions, net of the prompt's text) over the quotes
+# drawn for 40 dev questions. It bills small images at more than their share of pixels.
+OPTICAL_DEEPSEEK_BY_DAY_COST = 0.68
 
 
 @dataclass(frozen=True)
@@ -43,13 +47,15 @@ class QuoteImages:
     this rendering on the model it was measured on. ``text_share`` of the room for quotes
     still goes to the most relevant ones as text. ``by_day`` draws one image per day of
     conversation with the day in text above it, so the dates, which a model misreads first,
-    are exact. ``careful`` adds a line on reading the images to the prompt."""
+    are exact. ``careful`` adds a line on reading the images to the prompt. ``max_images`` is
+    the most images the model takes in one request; days share an image to stay within it."""
 
     cost: float = OPTICAL_QUOTE_COST
     px: int = 12
     text_share: float = 0.0
     by_day: bool = False
     careful: bool = False
+    max_images: int = 8  # Qwen3.6 on the endpoint these were measured on
 
 
 class Condition(Protocol):
@@ -454,6 +460,22 @@ CONDITIONS: dict[str, ConditionFactory] = {
         record=True,
         optical=QuoteImages(cost=OPTICAL_BY_DAY_COST, text_share=0.4, by_day=True, careful=True),
         suffix="head",
+    ),
+    # ``-optical-head`` as DeepSeek-V4.1-Flash needs it: 14px, at most 6 images a request.
+    "memory-lru-archive-dense-record-optical-head-deepseek": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(
+            cost=OPTICAL_DEEPSEEK_BY_DAY_COST,
+            px=14,
+            text_share=0.4,
+            by_day=True,
+            careful=True,
+            max_images=6,
+        ),
+        suffix="head-deepseek",
     ),
     # ``-optical-head`` with one of its three parts taken away, to tell which of them counts.
     # No text head: every quote is in an image.

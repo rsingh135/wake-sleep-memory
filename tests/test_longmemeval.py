@@ -778,6 +778,12 @@ def test_optical_prompt_keeps_the_best_quotes_as_text_and_draws_the_rest_a_day_a
     _, images, captions, _ = build_optical_prompt(instance(), history, "Your notes", how)
     assert len(images) == len(captions) == 8
     assert captions[0] == "2023-06-01, 2023-06-02:" and captions[-1] == "2023-06-11:"
+    fewer = dataclasses.replace(how, max_images=6)
+    _, images, captions, _ = build_optical_prompt(instance(), history, "Your notes", fewer)
+    assert len(images) == len(captions) == 6
+    deepseek = CONDITIONS["memory-lru-archive-dense-record-optical-head-deepseek"]
+    asked = deepseek(_NoteTaker(), "m", 1000).quotes_as_images
+    assert (asked.px, asked.max_images, asked.by_day) == (14, 6, True)
 
 
 def test_answer_passes_images_only_for_a_condition_that_shows_quotes_as_images() -> None:

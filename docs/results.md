@@ -4,6 +4,43 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-08: `-optical-head` on a second model, DeepSeek-V4.1-Flash (dev)
+
+Whether the Qwen result carries to another model. DeepSeek-V4.1-Flash-1017, variant `s`,
+2,000 / 2,000, tier `asap`, dev 150, the cached `minimal` notes in every run, same Opus 5.5
+judge, one run each. `-optical-head-deepseek` is `-optical-head` as this model needs it:
+Verdana 14px (the smallest it reads back as well as text, 2026-12-05) and at most 6 images a
+request, which is all it takes. Its image tail bills 0.65 per token of the text drawn,
+measured on 40 dev questions, against 0.60 for Qwen at 12px; the budget charges 0.68.
+
+| Condition | Effort | Billed input | Output tokens | Accuracy [95% CI] | Temporal (40) |
+|---|---|---|---|---|---|
+| text harness (2026-12-03) | `minimal` | 1,998 | 50 | 0.853 [0.793, 0.907] | 0.825 |
+| `-optical-head-deepseek` | `minimal` | 1,989 | 48 | 0.853 [0.793, 0.913] | 0.800 |
+| text harness | `medium` | 2,023 | 144 | 0.887 [0.833, 0.933] | 0.875 |
+| `-optical-head-deepseek` | `medium` | 2,014 | 161 | 0.880 [0.827, 0.927] | 0.825 |
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| optical vs text, `minimal` | 2 / 2 | 0.000 [-0.027, +0.027] | 1.0 |
+| optical vs text, `medium` | 3 / 4 | -0.007 [-0.040, +0.027] | 1.0 |
+| text, `medium` vs `minimal` | 10 / 5 | +0.033 [-0.013, +0.087] | 0.30 |
+| optical, `medium` vs `minimal` | 7 / 3 | +0.027 [-0.013, +0.067] | 0.34 |
+
+- **The gain does not carry over: a tie with text at both efforts.** On Qwen the same
+  condition was +4.7 points on dev at `medium`.
+- **The images buy less here.** The optical arm quotes 198 of 266 evidence turns against 183
+  for text, about a fifth more text for the same billed input, because this model bills
+  small images at more than their share of pixels and takes fewer of them.
+- **No sign of the terse answers Qwen gave on images at `minimal`:** 48 output tokens
+  against 50, and the same score.
+- Reasoning at answer time points the same way as on Qwen (+3.3 and +2.7 points) but is not
+  significant on 150 questions.
+- Limits: one run per arm, dev only, one further model; the rendering differs from Qwen's
+  (14px, 6 images), so this is the condition as each model can take it, not the same pixels.
+- Cost: about $0.13, calibration included.
+
+
 ## 2026-12-08: a second held-out draw of `-optical-head`
 
 The held-out `-optical-head` run of 2026-12-07, answered again past the response cache.

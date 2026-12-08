@@ -107,7 +107,6 @@ CAREFUL_NOTE = (
     " Read numbers, names and dates in the images exactly as written. Where two passages "
     "disagree, the later one is current."
 )
-MAX_IMAGES = 8  # the most the endpoint's models take in one request
 _DAY = re.compile(r"> (\d{4}-\d{2}-\d{2}) ")
 
 
@@ -152,7 +151,7 @@ def build_optical_prompt(
             drawn = optical.render_png(lines, px=how.px)
             images += drawn
             captions += [f"{day}:"] * len(drawn)
-        if len(images) <= MAX_IMAGES or len(days) == 1:
+        if len(images) <= how.max_images or len(days) == 1:
             break
         # Too many images: the two neighbouring days with the fewest lines share one.
         k = min(range(len(days) - 1), key=lambda k: len(days[k][1]) + len(days[k + 1][1]))
