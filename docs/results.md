@@ -4,6 +4,39 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-08: `-optical-head` on a third model, Kimi-K3.1-Pro (dev)
+
+Kimi-K3.1-Pro, variant `s`, 2,000 / 2,000, tier `asap`, dev 150, effort `minimal` (its
+`minimal` and `medium` are one level), the cached `minimal` notes, same Opus 5.5 judge.
+`-optical-head-kimi` is `-optical-head` at Verdana 8px, the smallest this model read back
+as well as text (2026-12-05); it takes 8 images a request. The image tail bills 0.47 per
+token of the text drawn, measured on 12 dev questions; the budget charges 0.50. The text
+harness was answered a second time past the response cache. GLM-5.3 was to be the fourth
+model, but the endpoint refuses it images.
+
+| Condition | Billed input | Output tokens | Evidence turns quoted | Accuracy [95% CI] | Temporal (40) |
+|---|---|---|---|---|---|
+| text harness (2026-12-03) | 2,042 | 120 | 184 of 266 | 0.920 [0.873, 0.960] | 0.875 |
+| text harness, rerun | 2,042 | 118 | 184 of 266 | 0.913 [0.867, 0.953] | 0.875 |
+| `-optical-head-kimi` | 2,078 | 120 | 204 of 266 | 0.907 [0.860, 0.947] | 0.825 |
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| optical vs text | 3 / 5 | -0.013 [-0.053, +0.020] | 0.73 |
+| optical vs text rerun | 3 / 4 | -0.007 [-0.040, +0.027] | 1.0 |
+| text rerun vs text | 0 / 1 | -0.007 [-0.020, 0.000] | 1.0 |
+
+- **No gain on Kimi either: a tie, a question or two below text.** With DeepSeek that makes
+  two models where the image tail quotes more evidence (204 against 184 turns here) and the
+  answers are no better. The gain is Qwen's so far.
+- Kimi is the model that reads the smallest font and answers best from text (0.92), so
+  there is little left to gain; its temporal score is 2 questions lower with images, as on
+  DeepSeek.
+- Limits: one optical run, dev only; the optical arm billed 36 tokens more per question
+  than text, so the charge of 0.50 is slightly low.
+- Cost: $1.41, calibration included.
+
+
 ## 2026-12-08: `-optical-head` on a second model, DeepSeek-V4.1-Flash (dev)
 
 Whether the Qwen result carries to another model. DeepSeek-V4.1-Flash-1017, variant `s`,

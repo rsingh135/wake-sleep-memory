@@ -784,6 +784,9 @@ def test_optical_prompt_keeps_the_best_quotes_as_text_and_draws_the_rest_a_day_a
     deepseek = CONDITIONS["memory-lru-archive-dense-record-optical-head-deepseek"]
     asked = deepseek(_NoteTaker(), "m", 1000).quotes_as_images
     assert (asked.px, asked.max_images, asked.by_day) == (14, 6, True)
+    kimi = CONDITIONS["memory-lru-archive-dense-record-optical-head-kimi"]
+    asked = kimi(_NoteTaker(), "m", 1000).quotes_as_images
+    assert (asked.px, asked.max_images, asked.by_day) == (8, 8, True)
 
 
 def test_answer_passes_images_only_for_a_condition_that_shows_quotes_as_images() -> None:

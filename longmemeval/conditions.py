@@ -37,6 +37,9 @@ OPTICAL_BY_DAY_COST = 0.62
 # that model: 0.65 billed (images and captions, net of the prompt's text) over the quotes
 # drawn for 40 dev questions. It bills small images at more than their share of pixels.
 OPTICAL_DEEPSEEK_BY_DAY_COST = 0.68
+# And at 8px, the smallest Kimi-K3.1-Pro reads back as well as text, on that model: 0.47
+# billed over the quotes drawn for 12 dev questions.
+OPTICAL_KIMI_BY_DAY_COST = 0.50
 
 
 @dataclass(frozen=True)
@@ -476,6 +479,17 @@ CONDITIONS: dict[str, ConditionFactory] = {
             max_images=6,
         ),
         suffix="head-deepseek",
+    ),
+    # And as Kimi-K3.1-Pro can take it: 8px.
+    "memory-lru-archive-dense-record-optical-head-kimi": _memory(
+        "lru",
+        archive=True,
+        dense=True,
+        record=True,
+        optical=QuoteImages(
+            cost=OPTICAL_KIMI_BY_DAY_COST, px=8, text_share=0.4, by_day=True, careful=True
+        ),
+        suffix="head-kimi",
     ),
     # ``-optical-head`` with one of its three parts taken away, to tell which of them counts.
     # No text head: every quote is in an image.
