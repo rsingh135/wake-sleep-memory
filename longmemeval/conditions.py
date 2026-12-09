@@ -18,6 +18,7 @@ from harness.llm import LLM
 from longmemeval.loader import Instance, Session
 from memory.base import DecisionContext, approx_tokens
 from memory.cache import CacheMemory, Passage, label_of, most_relevant, passages
+from memory.pages import PagesMemory
 from memory.relevance import EmbeddingRelevance, KeywordRelevance, LexicalRelevance, Relevance
 from memory.selfedit import SelfEditMemory
 
@@ -334,6 +335,8 @@ def _memory(
     optical: QuoteImages | None = None,
     suffix: str = "",
     worked: bool = False,
+    pages: bool = False,
+    navigate: int = 0,
 ) -> ConditionFactory:
     """``dense`` ranks recall by sentence embeddings instead of character overlap. ``record``
     lets recall quote from the whole raw record, with a quarter of the budget for notes.
@@ -345,7 +348,9 @@ def _memory(
     question is ranked by. ``optical`` sends quotes to the answering model as images of text,
     which cost it fewer tokens than the text does, so the same budget holds more quotes;
     ``suffix`` names the variant of it. ``worked`` ends the answer prompt by asking for the
-    facts used and the working before the answer."""
+    facts used and the working before the answer. ``pages`` has sleep file the notes onto
+    pages by subject and recall show whole pages (:mod:`memory.pages`); ``navigate`` lets the
+    model open up to that many of them from the index first."""
     name = "-".join(
         ["memory", policy]
         + ["archive"] * archive
@@ -357,6 +362,8 @@ def _memory(
         + ["again"] * again
         + ["keyword"] * keyword
         + ["oracle"] * oracle
+        + ["pages"] * pages
+        + ["nav"] * bool(navigate)
         + ["optical"] * (optical is not None)
         + [suffix] * bool(suffix)
         + ["worked"] * worked
@@ -377,13 +384,16 @@ def _memory(
     if optical:
         recall["quote_cost"] = optical.cost
         recall["full_quote_share"] = optical.text_share
+    if navigate:
+        recall["navigate"] = navigate
+    kind = PagesMemory if pages else CacheMemory
 
     def make(llm: LLM, model: str, store_budget: int, effort: str | None = None) -> Condition:
         return MemoryHarness(
             name,
             # The model under test also writes the notes, at the effort it answers with: the
             # harness gets no stronger model and no more thinking.
-            lambda: CacheMemory(
+            lambda: kind(
                 llm,
                 policy=policy,
                 purpose="chat-resolve" if resolve else "chat",
@@ -454,6 +464,14 @@ CONDITIONS: dict[str, ConditionFactory] = {
         record=True,
         optical=QuoteImages(cost=OPTICAL_14PX_COST, px=14),
         suffix="14px",
+    ),
+    # Notes filed onto pages by subject at sleep, and recalled a page at a time.
+    "memory-lru-archive-dense-record-pages": _memory(
+        "lru", archive=True, dense=True, record=True, pages=True
+    ),
+    # And the model opens pages from the index before the notes are laid out.
+    "memory-lru-archive-dense-record-pages-nav": _memory(
+        "lru", archive=True, dense=True, record=True, pages=True, navigate=3
     ),
     # The most relevant quotes as text and only the rest as images, one image per day.
     "memory-lru-archive-dense-record-optical-head": _memory(

@@ -446,29 +446,10 @@ class CacheMemory(SelfEditMemory):
         ``searches`` taking turns with it; last, those of the passages charged at the lower
         ``quote_cost``. Changes nothing: what is shown is counted, and promoted, by the
         recall."""
-        pool = [*self.items, *self.archived]
-        texts = [item.text for item in pool]
         by = self._search_relevance
-        if by is None or not searches:
-            rows = scores_many(self._relevance, [query, *searches], texts)
-        else:
-            rows = [self._relevance.scores(query, texts), *scores_many(by, searches, texts)]
-        orders = [sorted(range(len(pool)), key=lambda i, row=row: -row[i]) for row in rows]
-        ranked = [pool[i] for i in _in_turns(orders)]
-
+        ranked = self._ranked(query, searches)
         shown: list[MemoryItem] = []
-        used = 0
-
-        def take_notes(limit: int) -> None:
-            nonlocal used
-            for item in ranked[len(shown) :]:
-                cost = approx_tokens(self._line(item)) + 1
-                if used + cost > limit:
-                    break
-                shown.append(item)
-                used += cost
-
-        take_notes(int(budget_tokens * self._note_share))
+        used = self._take_notes(ranked, shown, 0, int(budget_tokens * self._note_share))
         if self._quote_scope == "record":
             batches = set(self.raw)
         else:
@@ -499,8 +480,34 @@ class CacheMemory(SelfEditMemory):
             if self._full_quote_share:
                 headings += approx_tokens(MORE_QUOTES_HEADING) + 1
             used += headings + full + math.ceil(reduced * self._quote_cost)
-        take_notes(budget_tokens)
+        self._take_notes(ranked, shown, used, budget_tokens)
         return shown, quoted, cheap
+
+    def _ranked(self, query: str, searches: Sequence[str]) -> list[MemoryItem]:
+        """The notes of the store and the archive, most relevant first; further ``searches``
+        take turns with the query."""
+        pool = [*self.items, *self.archived]
+        texts = [item.text for item in pool]
+        by = self._search_relevance
+        if by is None or not searches:
+            rows = scores_many(self._relevance, [query, *searches], texts)
+        else:
+            rows = [self._relevance.scores(query, texts), *scores_many(by, searches, texts)]
+        orders = [sorted(range(len(pool)), key=lambda i, row=row: -row[i]) for row in rows]
+        return [pool[i] for i in _in_turns(orders)]
+
+    def _take_notes(
+        self, ranked: Sequence[MemoryItem], shown: list[MemoryItem], used: int, limit: int
+    ) -> int:
+        """Add to ``shown`` the best-ranked notes not yet in it, while what recall shows stays
+        within ``limit`` tokens; ``used`` is what it holds so far. Returns the new total."""
+        for item in ranked[len(shown) :]:
+            cost = approx_tokens(self._line(item)) + 1
+            if used + cost > limit:
+                break
+            shown.append(item)
+            used += cost
+        return used
 
     def _found(
         self,
@@ -512,10 +519,7 @@ class CacheMemory(SelfEditMemory):
         """What a recall shows: the notes, then the quotes in the order they were said. When
         only some quotes are charged at the lower cost, those come last under their own
         heading, so whoever sends them in the cheaper form can tell them apart."""
-        notes = list(shown)
-        if self._dated:
-            notes.sort(key=lambda item: self._span(item) or (at, at))
-        lines = "\n".join(self._line(item) for item in notes)
+        lines = self._notes_shown(shown, at)
         if not quoted:
             return lines
         later = {id(p) for p in cheap} if self._full_quote_share else set()
@@ -524,6 +528,13 @@ class CacheMemory(SelfEditMemory):
         if later:
             found += [MORE_QUOTES_HEADING, *(p.quote for p in said if id(p) in later)]
         return "\n".join(found)
+
+    def _notes_shown(self, shown: Sequence[MemoryItem], at: datetime) -> str:
+        """The notes part of what a recall shows."""
+        notes = list(shown)
+        if self._dated:
+            notes.sort(key=lambda item: self._span(item) or (at, at))
+        return "\n".join(self._line(item) for item in notes)
 
     def _ask_what_is_missing(self, query: str, found: str) -> list[str]:
         """Further searches the model asks for after seeing what the first one found."""
