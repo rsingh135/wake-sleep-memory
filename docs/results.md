@@ -4,6 +4,40 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-09: where the `-optical-head` gain on Qwen comes from (no new runs)
+
+A split of the 2026-12-07 and 2026-12-08 dev runs by what recall quoted, to ask why Qwen
+gains and DeepSeek and Kimi do not. Evidence turns are the dataset's labels, read from the
+traces; "all evidence" means every labelled turn of the question was quoted (143 answerable
+questions with labels per model).
+
+| Model (answer effort) | Evidence turns quoted, text / optical | Questions where optical quoted more: gained / lost | Questions with the same evidence: gained / lost |
+|---|---|---|---|
+| Qwen (`medium`), optical run 1 | 183 / 201 of 266 | 17: 1 / 2 | 133: 9 / 1 |
+| Qwen (`medium`), optical run 2 | 183 / 201 | 17: 2 / 2 | 133: 10 / 3 |
+| DeepSeek (`medium`) | 183 / 198 | 15: 1 / 0 | 135: 2 / 4 |
+| Kimi (`minimal`) | 184 / 204 | 19: 1 / 3 | 131: 2 / 2 |
+
+| Accuracy when all evidence was quoted | Text | Optical |
+|---|---|---|
+| Qwen | 0.822 (90) | 0.892 and 0.912 (102) |
+| DeepSeek | 0.933 (90) | 0.940 (100) |
+| Kimi | 0.956 (91) | 0.952 (104) |
+
+- **The Qwen gain is not from the extra evidence.** On the 17 questions where the images
+  let recall quote more labelled turns, optical wins and loses about equally. The gain is
+  on the 133 questions where both arms quoted the same evidence.
+- **It is Qwen answering better from evidence it already had:** 0.82 to about 0.90 when
+  everything was quoted. DeepSeek and Kimi are at 0.93 and 0.96 there from text, so the
+  same change has nothing to move.
+- Qwen writes about a fifth more output with the image tail at `medium` (1,353 tokens
+  against 1,122, mostly reasoning); DeepSeek's and Kimi's output lengths do not change.
+  Longer reasoning is the likeliest cause, not shown: no run varies it alone.
+- This corrects the reading in the entries below that the image tail helps by fitting more
+  evidence into the budget. It fits more, on all three models, and that is not what helps.
+- Limits: after-the-fact split of existing runs; the Qwen text arm here is its rerun.
+
+
 ## 2026-12-08: `-optical-head` on a third model, Kimi-K3.1-Pro (dev)
 
 Kimi-K3.1-Pro, variant `s`, 2,000 / 2,000, tier `asap`, dev 150, effort `minimal` (its
