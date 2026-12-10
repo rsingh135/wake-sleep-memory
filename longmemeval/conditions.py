@@ -17,7 +17,14 @@ from pydantic import BaseModel
 from harness.llm import LLM
 from longmemeval.loader import Instance, Session
 from memory.base import DecisionContext, approx_tokens
-from memory.cache import CacheMemory, Passage, label_of, most_relevant, passages
+from memory.cache import (
+    EXCERPT_TOKENS,
+    CacheMemory,
+    Passage,
+    label_of,
+    most_relevant,
+    passages,
+)
 from memory.pages import PagesMemory
 from memory.relevance import EmbeddingRelevance, KeywordRelevance, LexicalRelevance, Relevance
 from memory.selfedit import SelfEditMemory
@@ -176,6 +183,8 @@ class MemoryTrace(BaseModel):
     shown_notes: int
     failed_writes: int  # note-writing replies that were unusable or cut off
     further_searches: int = 0  # searches the model asked for after seeing the first one
+    # Evidence turns quoted only in the cheaper form (an image, or an excerpt), not whole.
+    cheap_only_turns: int = 0
 
     @property
     def lost_at(self) -> str:
@@ -218,6 +227,8 @@ def recall_traced(
     archive = {b for item in archived for b in item.sources}
     shown = {b for item in memory.last_shown for b in item.sources}
     quoted = {p.start for p in getattr(memory, "last_quoted", [])}
+    cheap = {id(p) for p in getattr(memory, "last_cheap", [])}
+    whole = {p.start for p in getattr(memory, "last_quoted", []) if id(p) not in cheap}
     trace = MemoryTrace(
         evidence_turns=len(evidence),
         evidence_batches=len(batches),
@@ -231,6 +242,7 @@ def recall_traced(
         shown_notes=len(memory.last_shown),
         failed_writes=memory.failures["extract"],
         further_searches=memory.stats["further_searches"],
+        cheap_only_turns=len(evidence & quoted - whole),
     )
     return text, trace
 
@@ -337,6 +349,7 @@ def _memory(
     worked: bool = False,
     pages: bool = False,
     navigate: int = 0,
+    excerpts: float = 0.0,
 ) -> ConditionFactory:
     """``dense`` ranks recall by sentence embeddings instead of character overlap. ``record``
     lets recall quote from the whole raw record, with a quarter of the budget for notes.
@@ -350,7 +363,9 @@ def _memory(
     ``suffix`` names the variant of it. ``worked`` ends the answer prompt by asking for the
     facts used and the working before the answer. ``pages`` has sleep file the notes onto
     pages by subject and recall show whole pages (:mod:`memory.pages`); ``navigate`` lets the
-    model open up to that many of them from the index first."""
+    model open up to that many of them from the index first. ``excerpts`` shows quotes at two
+    resolutions: this share of the room for quotes holds the most relevant passages whole,
+    and every passage after them is cut to the sentences that say most about the question."""
     name = "-".join(
         ["memory", policy]
         + ["archive"] * archive
@@ -364,6 +379,7 @@ def _memory(
         + ["oracle"] * oracle
         + ["pages"] * pages
         + ["nav"] * bool(navigate)
+        + ["excerpts"] * bool(excerpts)
         + ["optical"] * (optical is not None)
         + [suffix] * bool(suffix)
         + ["worked"] * worked
@@ -386,6 +402,8 @@ def _memory(
         recall["full_quote_share"] = optical.text_share
     if navigate:
         recall["navigate"] = navigate
+    if excerpts:
+        recall |= {"full_quote_share": excerpts, "excerpt_tokens": EXCERPT_TOKENS}
     kind = PagesMemory if pages else CacheMemory
 
     def make(llm: LLM, model: str, store_budget: int, effort: str | None = None) -> Condition:
@@ -472,6 +490,11 @@ CONDITIONS: dict[str, ConditionFactory] = {
     # And the model opens pages from the index before the notes are laid out.
     "memory-lru-archive-dense-record-pages-nav": _memory(
         "lru", archive=True, dense=True, record=True, pages=True, navigate=3
+    ),
+    # Quotes at two resolutions: the most relevant passages whole in half the room for
+    # quotes, and the passages after them cut to their most relevant sentences.
+    "memory-lru-archive-dense-record-excerpts": _memory(
+        "lru", archive=True, dense=True, record=True, excerpts=0.5
     ),
     # The most relevant quotes as text and only the rest as images, one image per day.
     "memory-lru-archive-dense-record-optical-head": _memory(

@@ -61,7 +61,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -118,12 +118,14 @@ class Passage:
     index: int  # position within its observation; the first piece opens with the label
     label: str  # when the observation happened and, if it says, who or where
     text: str
+    inner: bool = False  # an excerpt that starts after the opening of its piece
 
     @property
     def quote(self) -> str:
         """The passage as recall shows it. A later piece of a long observation repeats the
         label, so a quote from the middle of a turn still says when it was said and by whom."""
-        return f"> {self.text}" if self.index == 0 else f"> {self.label}: … {self.text}"
+        opens = self.index == 0 and not self.inner
+        return f"> {self.text}" if opens else f"> {self.label}: … {self.text}"
 
 
 def label_of(event: Observation) -> str:
@@ -166,10 +168,39 @@ def passages(text: str, limit: int = PASSAGE_TOKENS) -> list[str]:
     return pieces
 
 
+# A quote at low resolution: the sentences of a passage that say most about the question.
+EXCERPT_TOKENS = 30
+CUT = " …"
+
+
+def excerpt(relevance: Relevance, query: str, passage: Passage, limit: int) -> Passage:
+    """``passage`` cut down to about ``limit`` tokens: its sentence most relevant to
+    ``query``, then the sentences after and before it while they fit. The words are the
+    record's own and the label stays, so an excerpt is a shorter quote, not a summary. A
+    passage that already fits is returned as it is."""
+    if approx_tokens(passage.text) <= limit:
+        return passage
+    parts = _sentences(passage.text, limit)
+    scores = relevance.scores(query, parts)
+    first = last = max(range(len(parts)), key=lambda i: scores[i])
+
+    def fits(a: int, b: int) -> bool:
+        return approx_tokens(" ".join(parts[a : b + 1])) <= limit
+
+    while last + 1 < len(parts) and fits(first, last + 1):
+        last += 1
+    while first > 0 and fits(first - 1, last):
+        first -= 1
+    text = " ".join(parts[first : last + 1]) + CUT * (last + 1 < len(parts))
+    return replace(passage, text=text, inner=first > 0)
+
+
 QUOTE_SCOPES = ("shown", "record")
 QUOTES_HEADING = "From the conversations those notes were written from:"
 # Above the quotes that reach the model in a cheaper form than text, when only some do.
 MORE_QUOTES_HEADING = "More from those conversations:"
+# Above the quotes that are cut down to excerpts.
+EXCERPTS_HEADING = "Shorter excerpts from other parts of those conversations:"
 
 
 def _in_turns(orders: Sequence[Sequence[int]]) -> list[int]:
@@ -194,12 +225,15 @@ def most_relevant(
     search_relevance: Relevance | None = None,
     full_tokens: int = 0,
     rest_cost: float = 1.0,
+    shorter: Callable[[Passage], Passage] | None = None,
 ) -> list[Passage]:
     """The passages most relevant to ``query`` whose quotes fit the budget, best first.
 
     A quote costs its tokens, unless ``rest_cost`` is below 1: then the best quotes cost
     their tokens until ``full_tokens`` are spent on them (:func:`full_cost` says how many
-    quotes that is), and each quote after them costs ``rest_cost`` of its tokens.
+    quotes that is), and each quote after them costs ``rest_cost`` of its tokens. With
+    ``shorter``, each quote after them is replaced by ``shorter`` of it and costs what that
+    takes: the best passages whole, the rest cut down.
 
     ``also`` widens the search without another model call: a passage's score is its relevance
     to the query plus its mean relevance to these texts (the notes recall ranked highest), so
@@ -231,19 +265,24 @@ def most_relevant(
     chosen: list[Passage] = []
     taken: set[int] = set()
     spent = 0.0
-    at_full = 0 if rest_cost < 1 else None  # tokens of quotes at full cost; None: all are
+    # Tokens of quotes at full cost; None: all are.
+    at_full = 0 if rest_cost < 1 or shorter is not None else None
     open_ = [iter(order) for order in ranked]
     while open_:
         for search in list(open_):
             i = next((i for i in search if i not in taken), None)
-            tokens = approx_tokens(candidates[i].quote) + 1 if i is not None else 0
+            passage = candidates[i] if i is not None else None
+            tokens = approx_tokens(passage.quote) + 1 if passage is not None else 0
             full = at_full is None or at_full + tokens <= full_tokens
+            if passage is not None and not full and shorter is not None:
+                passage = shorter(passage)
+                tokens = approx_tokens(passage.quote) + 1
             cost = tokens if full else tokens * rest_cost
-            if i is None or spent + cost > budget_tokens:
+            if passage is None or spent + cost > budget_tokens:
                 open_.remove(search)
                 continue
             taken.add(i)
-            chosen.append(candidates[i])
+            chosen.append(passage)
             spent += cost
             if at_full is not None:
                 # The first quote that does not fit at full cost ends them: the full-cost
@@ -311,6 +350,7 @@ class CacheMemory(SelfEditMemory):
         quotes_heading: str = QUOTES_HEADING,
         quote_cost: float = 1.0,
         full_quote_share: float = 0.0,
+        excerpt_tokens: int = 0,
         **selfedit_kwargs: Any,
     ) -> None:
         if policy not in POLICIES:
@@ -359,10 +399,18 @@ class CacheMemory(SelfEditMemory):
             raise ValueError(f"quote_cost must be above 0 and at most 1, not {quote_cost}")
         if not 0 <= full_quote_share < 1:
             raise ValueError(f"full_quote_share must be in [0, 1), not {full_quote_share}")
-        if full_quote_share and quote_cost == 1:
-            raise ValueError("full_quote_share needs a quote_cost below 1")
+        if full_quote_share and quote_cost == 1 and not excerpt_tokens:
+            raise ValueError("full_quote_share needs a quote_cost below 1 or excerpt_tokens")
+        if excerpt_tokens and (quote_cost < 1 or not full_quote_share):
+            raise ValueError("excerpt_tokens needs a full_quote_share and a quote_cost of 1")
         self._quote_cost = quote_cost
         self._full_quote_share = full_quote_share
+        # Quotes at two resolutions: ``full_quote_share`` of the room for quotes goes to the
+        # most relevant passages whole, and every passage after them is cut to an excerpt of
+        # about this many tokens (see :func:`excerpt`), so the rest of the room holds several
+        # times as many. The excerpts come last under EXCERPTS_HEADING and are ``last_cheap``.
+        self._excerpt_tokens = excerpt_tokens
+        self._more_heading = EXCERPTS_HEADING if excerpt_tokens else MORE_QUOTES_HEADING
         # For studies only: notes this marks are evicted last, whatever the policy. An oracle
         # that knows which notes a later question needs gives the most any policy could keep.
         self.protect: Callable[[MemoryItem], bool] | None = None
@@ -458,8 +506,9 @@ class CacheMemory(SelfEditMemory):
         room = budget_tokens - used - approx_tokens(self._quotes_heading) - 1
         also = [item.text for item in ranked[: self._widen]]
         if self._full_quote_share:
-            room -= approx_tokens(MORE_QUOTES_HEADING) + 1
+            room -= approx_tokens(self._more_heading) + 1
         full_tokens = int(room * self._full_quote_share)
+        limit = self._excerpt_tokens
         quoted = most_relevant(
             self._relevance,
             query,
@@ -470,15 +519,20 @@ class CacheMemory(SelfEditMemory):
             by,
             full_tokens=full_tokens,
             rest_cost=self._quote_cost,
+            shorter=(lambda p: excerpt(self._relevance, query, p, limit)) if limit else None,
         )
-        cheap = quoted[full_cost(quoted, full_tokens) :] if self._quote_cost < 1 else []
+        if limit:
+            whole = {id(p) for p in candidates}
+            cheap = [p for p in quoted if id(p) not in whole]
+        else:
+            cheap = quoted[full_cost(quoted, full_tokens) :] if self._quote_cost < 1 else []
         if quoted:
             tokens = {id(p): approx_tokens(p.quote) + 1 for p in quoted}
             reduced = sum(tokens[id(p)] for p in cheap)
             full = sum(tokens.values()) - reduced
             headings = approx_tokens(self._quotes_heading) + 1
             if self._full_quote_share:
-                headings += approx_tokens(MORE_QUOTES_HEADING) + 1
+                headings += approx_tokens(self._more_heading) + 1
             used += headings + full + math.ceil(reduced * self._quote_cost)
         self._take_notes(ranked, shown, used, budget_tokens)
         return shown, quoted, cheap
@@ -526,7 +580,7 @@ class CacheMemory(SelfEditMemory):
         said = sorted(quoted, key=lambda p: (p.start, p.index))
         found = [lines, self._quotes_heading, *(p.quote for p in said if id(p) not in later)]
         if later:
-            found += [MORE_QUOTES_HEADING, *(p.quote for p in said if id(p) in later)]
+            found += [self._more_heading, *(p.quote for p in said if id(p) in later)]
         return "\n".join(found)
 
     def _notes_shown(self, shown: Sequence[MemoryItem], at: datetime) -> str:

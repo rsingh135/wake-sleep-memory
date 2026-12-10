@@ -671,3 +671,98 @@ def test_the_best_quotes_stay_at_full_cost_and_the_rest_come_under_their_own_hea
         _chat_memory(archive=True, full_quote_share=0.5)
     with pytest.raises(ValueError, match="full_quote_share"):
         _chat_memory(archive=True, quote_cost=0.5, full_quote_share=1.0)
+
+
+def _long_passages():
+    from datetime import datetime, timedelta
+
+    from memory.cache import Passage
+
+    day = datetime(2023, 5, 1, 9)
+    filler = "We talked about the weather."
+    facts = [
+        "The red kettle cost 40 dollars at the market.",
+        "The blue kettle cost 25 dollars online.",
+        "The green kettle cost 60 dollars at the mall.",
+        "The steel kettle cost 80 dollars at the fair.",
+    ]
+    return [
+        Passage(day + timedelta(days=k), 0, f"day {k}", f"day {k}: {filler} {fact} {filler}")
+        for k, fact in enumerate(facts)
+    ]
+
+
+def test_an_excerpt_is_the_sentences_of_a_passage_that_say_most_about_the_question() -> None:
+    from memory.base import approx_tokens
+    from memory.cache import CUT, Passage, excerpt
+    from memory.relevance import LexicalRelevance
+
+    rel = LexicalRelevance()
+    passage = _long_passages()[0]
+    short = excerpt(rel, "How much did the red kettle cost?", passage, 15)
+    assert "red kettle cost 40 dollars" in short.text and "weather" not in short.text
+    assert short.text.endswith(CUT) and approx_tokens(short.text) <= 15 + approx_tokens(CUT)
+    # It starts inside the piece, so its quote says again when it was said.
+    assert short.inner and short.quote.startswith("> day 0: … The red kettle")
+    assert (short.start, short.index, short.label) == (passage.start, 0, passage.label)
+    # The opening sentence keeps the label it already starts with.
+    turn = Passage(passage.start, 0, "t", "t: The kettle is red. Miso hates the vacuum. Ana pots.")
+    opening = excerpt(rel, "Which kettle is red?", turn, 8)
+    assert not opening.inner and opening.quote == "> t: The kettle is red. …"
+    # Sentences next to the best one come along while they fit; a passage that fits is kept.
+    wider = excerpt(rel, "How much did the red kettle cost?", passage, 22)
+    assert (
+        wider.text == "The red kettle cost 40 dollars at the market. We talked about the weather."
+    )
+    small = Passage(passage.start, 0, "t", "The kettle cost 40 dollars.")
+    assert excerpt(rel, "kettle", small, 15) is small
+
+
+def test_quotes_after_the_best_are_cut_to_excerpts_so_more_of_them_fit() -> None:
+    from memory.base import approx_tokens
+    from memory.cache import excerpt, most_relevant
+    from memory.relevance import LexicalRelevance
+
+    rel = LexicalRelevance()
+    ask = "How much did each kettle cost?"
+    candidates = _long_passages()
+    whole = approx_tokens(candidates[0].quote) + 1
+    room = whole * 3
+    plain = most_relevant(rel, ask, candidates, room)
+    assert len(plain) == 3
+
+    def shorter(p):
+        return excerpt(rel, ask, p, 15)
+
+    mixed = most_relevant(rel, ask, candidates, room, full_tokens=whole, shorter=shorter)
+    assert len(mixed) == 4 and mixed[0] in candidates  # the best one whole
+    assert all(p not in candidates and "kettle cost" in p.text for p in mixed[1:])
+    assert sum(approx_tokens(p.quote) + 1 for p in mixed) <= room
+
+
+def test_recall_shows_excerpts_under_their_own_heading_within_the_budget() -> None:
+    from datetime import timedelta
+
+    import pytest
+
+    from memory.base import DecisionContext, approx_tokens
+    from memory.cache import EXCERPTS_HEADING
+
+    kw = {"archive": True, "note_share": 0.0, "quote_scope": "record"}
+    memory, day = _chat_memory(**kw, full_quote_share=0.5, excerpt_tokens=8)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="How much did the kettle cost?")
+    budget = 80
+    found = memory.recall(ctx, budget)
+    cheap = memory.last_cheap
+    full = [p for p in memory.last_quoted if p not in cheap]
+    assert full and cheap
+    text, more = found.split("\n" + EXCERPTS_HEADING + "\n")
+    assert all(p.quote in text for p in full) and all(p.quote in more.splitlines() for p in cheap)
+    assert approx_tokens(found) <= budget
+    raw = [p for b in memory.raw for p in memory.raw[b]]
+    assert all(p in raw for p in full) and all(p not in raw for p in cheap)
+
+    with pytest.raises(ValueError, match="excerpt_tokens"):
+        _chat_memory(archive=True, excerpt_tokens=8)
+    with pytest.raises(ValueError, match="excerpt_tokens"):
+        _chat_memory(archive=True, quote_cost=0.5, full_quote_share=0.5, excerpt_tokens=8)
