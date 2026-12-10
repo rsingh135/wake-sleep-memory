@@ -4,6 +4,48 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-09: memory as pages, `-pages` and `-pages-nav` (dev)
+
+Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier `flex`, dev 150, effort `medium`, the
+cached `medium` notes, same Opus 5.5 judge. `-pages` is the text harness with one more step
+at sleep: one call at effort `minimal` files each new note onto at most two pages by
+subject. Recall takes notes in rank order as before, but a note on a page brings its whole
+page (oldest first) while it fits the note share. `-pages-nav` also shows the model the
+page index first and lets it open up to 3 pages. Quotes and budget are unchanged. The two
+text rows are the existing runs of the same harness.
+
+| Condition | Evidence notes shown | Notes shown | Accuracy [95% CI] | Multi-session (40) | Temporal (40) | Knowledge-update (23) |
+|---|---|---|---|---|---|---|
+| text harness, rerun (2026-12-07) | 243 of 266 | 1,930 | 0.813 [0.753, 0.873] | 0.750 | 0.775 | 0.783 |
+| text harness, v2 | 243 of 266 | 1,930 | 0.813 [0.747, 0.873] | 0.750 | 0.775 | 0.783 |
+| `-pages` | 243 of 266 | 1,822 | 0.813 [0.753, 0.873] | 0.725 | 0.750 | 0.826 |
+| `-pages-nav` | 233 of 266 | 1,833 | 0.787 [0.720, 0.853] | 0.675 | 0.700 | 0.826 |
+
+| Comparison | Gained / lost |
+|---|---|
+| `-pages` vs text rerun | 5 / 5 |
+| `-pages` vs text v2 | 5 / 5 |
+| `-pages-nav` vs text rerun | 5 / 9 |
+| `-pages-nav` vs text v2 | 5 / 9 |
+| `-pages-nav` vs `-pages` | 1 / 5 |
+
+- **Pages tie text: 0.813 against 0.813, 5 gained and 5 lost.** Filing changes which
+  neighbours a relevant note arrives with, not whether it arrives: the same 243 evidence
+  notes are shown. Multi-session and temporal are each one question lower, which is noise at
+  40 questions.
+- **Letting the model open pages is worse: 0.787, 1 gained and 5 lost against `-pages`.**
+  The opened pages come first in the note share and push out ranked notes; 10 fewer
+  evidence notes are shown. On 102 of 150 questions the recall was identical to `-pages`
+  (the answers came from the response cache), so the whole change is in 48 questions.
+- No filing reply was unusable. Filing at `minimal` is loose: a page is often named after
+  its first note and then used as a catch-all, so "the whole page" holds unrelated notes.
+  That is the first thing to fix before judging the idea.
+- Limits: one run per condition, dev only, one model; the differences from text are inside
+  run-to-run noise (the two text runs differ on several questions at the same accuracy).
+- Cost: $0.56 ($0.36 filing, $0.09 navigation, $0.11 answers), plus about $0.13 of smoke
+  tests. Filing is 5,875 calls and most of the wall time (about 2 hours a run).
+
+
 ## 2026-12-09: where the `-optical-head` gain on Qwen comes from (no new runs)
 
 A split of the 2026-12-07 and 2026-12-08 dev runs by what recall quoted, to ask why Qwen
