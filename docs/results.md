@@ -4,6 +4,43 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-10: quotes at two resolutions, `-excerpts` (dev)
+
+Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier `flex`, dev 150, effort `medium`, the
+cached `medium` notes, same Opus 5.5 judge. `-excerpts` is the text harness with its quotes
+at two resolutions: half of the room for quotes holds the most relevant passages whole, as
+before, and every passage after them is cut to the sentences that say most about the
+question (about 30 tokens, with its date and speaker). The words are the record's own, and
+no model call is added. Notes are unchanged.
+
+| Condition | Quotes a question | Evidence turns quoted | of them as an excerpt only | Billed input | Accuracy [95% CI] | Multi-session (40) | Temporal (40) | Knowledge-update (23) |
+|---|---|---|---|---|---|---|---|---|
+| text harness, rerun (2026-12-07) | 16 | 183 of 266 | | 2,218 | 0.813 [0.753, 0.873] | 0.750 | 0.775 | 0.783 |
+| text harness, v2 | 16 | 183 of 266 | | | 0.813 [0.747, 0.873] | 0.750 | 0.775 | 0.783 |
+| `-excerpts` | 32 (9 whole) | 211 of 266 | 53 | 2,456 | 0.827 [0.760, 0.887] | 0.800 | 0.725 | 0.870 |
+
+| `-excerpts` against | Gained / lost | where it quoted more evidence (25) | same evidence, some now an excerpt (19) | same (106) |
+|---|---|---|---|---|
+| text rerun | 6 / 4 | 1 / 0 | 1 / 1 | 4 / 3 |
+| text v2 | 7 / 5 | 2 / 0 | 0 / 2 | 5 / 3 |
+
+- **A tie with text: 0.827 against 0.813, two questions, 6 gained and 4 lost.** Twice as many
+  quotes fit and 28 more evidence turns reach the model (more than the image tail's 201),
+  and the answers barely move. As with the image tail, more evidence quoted is not what was
+  missing: on the 25 questions that gained evidence only 5 were wrong from text, and 1 or 2
+  of them turned right.
+- Cutting evidence to an excerpt did little harm: of the 19 questions where a turn that
+  text quoted whole is now an excerpt, 1 or 2 were lost and 0 or 1 gained.
+- Most of what changed is on the 106 questions whose evidence is quoted the same, which is
+  what two runs of one condition also do.
+- **The budget is not quite equal.** The recall is within 2,000 by the harness's count, but
+  the answer call billed 2,456 input tokens against 2,218: the dates and speaker names that
+  open every excerpt cost more real tokens than the count gives them. So `-excerpts` had
+  about 240 tokens more than text and still only tied.
+- Limits: one run, dev only, one model, a fixed half-and-half split.
+- Cost: $0.09.
+
+
 ## 2026-12-09: memory as pages, `-pages` and `-pages-nav` (dev)
 
 Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier `flex`, dev 150, effort `medium`, the
