@@ -1,0 +1,46 @@
+\section{Design}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, node distance=4mm and 11mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=7mm},
+  arr/.style={-{Stealth[length=1.6mm]}, semithick}]
+\node[box] (conv) {conversations};
+\node[box, right=of conv] (notes) {notes\\(2{,}000 tokens)};
+\node[box, right=of notes] (arch) {archive};
+\node[box, below=7mm of conv] (rec) {raw record};
+\node[box, below=7mm of arch] (recall) {recall\\(2{,}000 tokens)};
+\node[box, below=5mm of recall] (ans) {answer};
+\draw[arr] (conv) -- node[above]{wake} (notes);
+\draw[arr] (notes) -- node[above]{sleep} (arch);
+\draw[arr] (conv) -- (rec);
+\draw[arr] (notes) |- ([yshift=1.5mm]recall.west);
+\draw[arr] (arch) -- (recall);
+\draw[arr] (rec) -- node[below]{quotes} ([yshift=-1.5mm]recall.west);
+\draw[arr] (recall) -- (ans);
+\end{tikzpicture}
+\caption{The memory. Notes are written while awake; sleep moves unused notes to an
+archive; recall draws on notes, archive and the raw record.}
+\label{fig:design}
+\end{figure}
+
+\paragraph{Wake.} After each conversation the model writes dated notes about it. The note
+store holds 2{,}000 tokens.
+
+\paragraph{Sleep.} When the store is over its size, the notes recalled least recently are
+moved to an archive. Nothing is deleted: the archive stays searchable, but its notes no
+longer take up room in the store.
+
+\paragraph{Recall.} A question is embedded with a small sentence-embedding model and
+matched against notes, archived notes and the raw conversations. A quarter of the
+2{,}000-token budget goes to the best notes; the rest goes to passages of at most 120
+tokens quoted from the raw conversations, each with its date. Notes give the model a
+summary across conversations; quotes give it the exact wording.
+
+\paragraph{Evaluation.} We split the 500 questions of LongMemEval (variant \textsc{s}) into
+150 for development and 350 held out, and fixed the design on the first before running the
+second. Answers are graded by a stronger model (Claude Opus 5.5) following the benchmark's rubric. We report
+accuracy and, for paired comparisons, the number of questions gained and lost with an exact
+McNemar test. The oracle is the same model given every conversation the dataset marks as
+evidence, with no budget (about 6{,}800 tokens at the median). Unless noted, results are
+for Qwen with reasoning enabled on the development questions.

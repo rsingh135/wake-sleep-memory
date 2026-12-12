@@ -1,0 +1,37 @@
+% Four-page report. Build: tectonic paper/main.tex
+% Every number comes from docs/results.md; the entry date is in a comment beside each table.
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.85in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{times}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+\titlespacing*{\section}{0pt}{1.4ex plus 0.4ex}{0.6ex}
+\titlespacing*{\paragraph}{0pt}{0.8ex}{0.8em}
+\setlength{\bibsep}{1pt}
+\renewcommand{\bibfont}{\footnotesize}
+\setlength{\textfloatsep}{8pt plus 2pt}
+\setlength{\floatsep}{6pt plus 2pt}
+\setlength{\abovecaptionskip}{4pt}
+
+\title{\vspace{-2.5em}\textbf{Wake-Sleep Memory for an Always-On Agent on a Small Open Model}\vspace{-0.5em}}
+\author{Ranveer Singh \and Tom Wang \and Ty Lipscomb}
+\date{\vspace{-1.5em}}
+
+\begin{document}
+\maketitle
+
+\input{sections/motivation}
+\input{sections/design}
+\input{sections/results}
+\input{sections/structures}
+\input{sections/limits}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}
