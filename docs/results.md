@@ -4,6 +4,115 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-12: checks a reviewer would ask for: noise, judge, baselines, ablations, and who limits the score (dev)
+
+Variant `s`, dev 150 (set `160d15d13ba2`), 2,000 / 2,000 unless said, same Opus 5.5 judge.
+Qwen3.6-35B-A3B at `medium` on tier `flex`; Kimi-K3.1-Pro at `minimal` on `asap`. "Text
+harness" is `memory-lru-archive-dense-record`.
+
+### Run-to-run noise
+
+The text harness answered five times from the same cached notes (the answers are not
+deterministic at temperature 0 on this endpoint):
+
+| Text harness, Qwen `medium` | Accuracy |
+|---|---|
+| rerun (2026-12-07) | 0.813 |
+| v2 | 0.813 |
+| rerun 3 | 0.780 |
+| rerun 4 | 0.840 |
+| rerun 5 | 0.827 |
+| mean, standard deviation | 0.815, 0.022 |
+
+Between two runs of one condition, questions that change grade: text 8 of 150, optical-head
+6 of 150 and 14 of 350 (held-out), optical-same 8 of 150, Kimi text 1 of 150.
+
+- **One dev run of Qwen says where a condition is to within about 4 points either way.**
+  `-excerpts` (0.827, and 0.813 on a second run), `-pages` (0.813) and `-pages-nav` (0.787)
+  are all inside the spread of the text harness itself. So is `-optical-head` on dev at
+  0.860 against a best text run of 0.840; what speaks for it is the paired held-out result
+  (2026-12-08), not dev.
+
+### Judge
+
+Six batches (two full runs, 300 answers) were graded a second time by fresh graders with
+the same instructions: 297 of 300 verdicts the same, and the two runs' accuracies moved by
++0.007 and 0.000. No human labels yet.
+
+### Baselines and ablations at `medium`
+
+| Condition | What it is | Billed input | Accuracy [95% CI] | Multi-session (40) | Temporal (40) |
+|---|---|---|---|---|---|
+| `none` | the question alone | 139 | 0.080 [0.040, 0.127] | 0.10 | 0.10 |
+| `memory-lru-dense` | notes only, evicted notes deleted | 2,196 | 0.440 [0.367, 0.520] | 0.30 | 0.45 |
+| `retrieval-dense` | quotes only, no notes | 2,181 | 0.747 [0.680, 0.813] | 0.57 | 0.68 |
+| `memory-lru-archive-dense` | quotes only from the conversations behind the notes shown, notes half the recall | 2,225 | 0.793 [0.727, 0.860] | 0.80 | 0.70 |
+| text harness (5 runs) | | 2,218 | 0.815 mean | 0.70 to 0.80 | 0.72 to 0.78 |
+| `evidence` | every session the dataset marks, no budget (median 6,802 tokens) | 6,070 | 0.867 [0.807, 0.920] | 0.80 | 0.80 |
+
+- **Nothing is answered from the model's own knowledge:** `none` is right on 12 of 150, the
+  abstention questions and little else.
+- **The harness is about 7 points over plain retrieval at the same budget,** mostly on
+  multi-session questions, and about 5 under an oracle that reads three times as much.
+- **Deleting what is evicted costs almost half the score** (0.440). The archive is what
+  makes the design work: sleep that demotes, not sleep that forgets.
+- Whether quotes come from the whole record or only from behind the notes shown is not
+  separable (0.793 against a mean of 0.815), as at `minimal` (2026-12-02).
+
+### Who limits the score: the memory or the reader
+
+Kimi answers from the recall the Qwen harness produced (notes written and recalled by Qwen
+at `medium`; only the answering model changes), and from the oracle.
+
+| Memory written by | Read by | Accuracy [95% CI] |
+|---|---|---|
+| Qwen | Qwen | 0.813 (mean of 5: 0.815) |
+| Qwen | Kimi | 0.880 [0.827, 0.927] |
+| Kimi | Kimi (2026-12-03) | 0.920 [0.873, 0.960] |
+| oracle | Qwen | 0.867 [0.807, 0.920] |
+| oracle | Kimi | 0.940 [0.900, 0.973] |
+
+- **A stronger reader on the same memory gains 7 points:** Kimi against Qwen on Qwen's
+  recall, 12 gained / 2 lost (exact McNemar p = 0.013). Kimi reading Qwen's 2,000 tokens
+  scores at least as well as Qwen reading the oracle's 6,000.
+- **The writer matters too:** Kimi on its own notes is 4 points above Kimi on Qwen's notes
+  (9 / 3, p = 0.15, not separable on 150 questions).
+- Each model's harness is within 2 to 5 points of its own oracle (Kimi 0.920 against
+  0.940; Qwen 0.815 against 0.867).
+
+### Why the text harness is wrong when it is wrong
+
+The 28 misses of the 2026-12-07 text run, each read against the recall the model saw, by
+one reader (an Opus subagent; not checked by a second):
+
+| Primary cause | Questions |
+|---|---|
+| Says it does not know though the recall has the answer | 6 |
+| Only part of the evidence in the recall | 6 |
+| Date arithmetic | 4 |
+| Counting or adding up | 3 |
+| Uses the old value though the new one is there | 3 |
+| Evidence absent from the recall | 2 |
+| Generic answer to a preference question | 2 |
+| Misread | 1 |
+| Grade doubtful | 1 |
+
+- **20 of the 28 had every fact the answer needs in the recall.** The 8 that did not are
+  multi-session and temporal questions about counts and order.
+- In about 6, a note was wrong (two things merged, an event in the wrong month, an old
+  value kept) and the model followed the note though a correct quote was beside it.
+
+### Billed tokens
+
+Billed input per question at the same 2,000-token recall, Qwen `medium`: text 2,218,
+`-pages` 2,205, `-optical-head` 2,165, `-excerpts` 2,456. Only `-excerpts` ran over text.
+
+- Limits: dev only; one run of each new condition; the judge check is machine against
+  machine; the error table is one reader's.
+- Cost: $2.99 (the Kimi oracle run reads 6,000 tokens a question and is most of it). Two
+  more `-excerpts` reruns were still answering when this was written.
+
+
 ## 2026-12-10: quotes at two resolutions, `-excerpts` (dev)
 
 Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier `flex`, dev 150, effort `medium`, the
