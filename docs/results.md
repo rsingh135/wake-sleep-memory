@@ -28,8 +28,9 @@ Between two runs of one condition, questions that change grade: text 8 of 150, o
 6 of 150 and 14 of 350 (held-out), optical-same 8 of 150, Kimi text 1 of 150.
 
 - **One dev run of Qwen says where a condition is to within about 4 points either way.**
-  `-excerpts` (0.827, and 0.813 on a second run), `-pages` (0.813) and `-pages-nav` (0.787)
-  are all inside the spread of the text harness itself. So is `-optical-head` on dev at
+  `-excerpts` (0.827, 0.813, 0.813 and 0.820 over four runs: mean 0.818 against the text
+  harness's 0.815), `-pages` (0.813) and `-pages-nav` (0.787) are all inside the spread of
+  the text harness itself. So is `-optical-head` on dev at
   0.860 against a best text run of 0.840; what speaks for it is the paired held-out result
   (2026-12-08), not dev.
 
@@ -109,8 +110,8 @@ Billed input per question at the same 2,000-token recall, Qwen `medium`: text 2,
 
 - Limits: dev only; one run of each new condition; the judge check is machine against
   machine; the error table is one reader's.
-- Cost: $2.99 (the Kimi oracle run reads 6,000 tokens a question and is most of it). Two
-  more `-excerpts` reruns were still answering when this was written.
+- Cost: $2.99 (the Kimi oracle run reads 6,000 tokens a question and is most of it). The
+  last two `-excerpts` reruns were graded after the rest and added on 2026-12-12.
 
 
 ## 2026-12-10: quotes at two resolutions, `-excerpts` (dev)
