@@ -1,0 +1,62 @@
+\section{Results: notes plus retrieval}
+
+% Dev column: docs/results.md 2026-12-12 (Qwen, medium). Held-out column: 2026-12-03 (Qwen, minimal).
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Memory shown to the model & Dev (150) & Held-out (350) \\
+\midrule
+None (question alone) & 0.080 & -- \\
+Notes only, evicted notes deleted & 0.440 & -- \\
+Retrieved quotes only & 0.747 & 0.671 \\
+Whole history (no budget) & -- & 0.709 \\
+\textbf{Notes + archive + quotes} & \textbf{0.815} & \textbf{0.803} \\
+Oracle (evidence, no budget) & 0.867 & 0.840 \\
+\bottomrule
+\end{tabular}
+\caption{Accuracy on LongMemEval at a 2{,}000-token recall. Development runs use reasoning
+and the full design is the mean of five runs; held-out runs were made earlier without
+reasoning, so the columns are not comparable with each other.}
+\label{tab:main}
+\end{table}
+
+Table~\ref{tab:main} gives the main comparison. Three points follow from it.
+
+\paragraph{The design is close to the oracle.} On the development questions it scores
+0.815 against 0.867 for the oracle, which reads about three times as many tokens. On the
+held-out questions, which played no part in choosing the design, it scores 0.803 against
+0.840, a difference that is not significant (24 gained, 37 lost, $p=0.12$).
+
+\paragraph{It beats both obvious alternatives.} Retrieval alone at the same budget is 7
+points lower on development and 13 lower on held-out (66 gained, 20 lost, $p<0.001$).
+Giving the model the whole history is 9 points lower on held-out (59 gained, 26 lost,
+$p<0.001$): for this model, 2{,}000 well-chosen tokens are better than everything.
+
+\paragraph{The gain is on questions that span conversations.} Table~\ref{tab:types}
+splits the held-out questions by type. Retrieval alone is nearly as good on questions
+answered by one conversation. The design's lead is on questions that combine several
+conversations, depend on dates, or ask about a preference, which is what the notes carry.
+
+% docs/results.md 2026-12-03, held-out by question type (Qwen, minimal).
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Question type ($n$) & Retrieval & Ours & Oracle \\
+\midrule
+One conversation, user fact (49) & 0.939 & 0.959 & 0.980 \\
+One conversation, assistant fact (39) & 0.923 & 0.974 & 1.000 \\
+Preference (21) & 0.524 & 0.762 & 0.810 \\
+Several conversations (93) & 0.538 & 0.677 & 0.710 \\
+Dates and order (93) & 0.538 & 0.796 & 0.806 \\
+Updated facts (55) & 0.764 & 0.782 & 0.891 \\
+\bottomrule
+\end{tabular}
+\caption{Held-out accuracy by question type.}
+\label{tab:types}
+\end{table}
+
+\paragraph{The archive is the part that matters.} If sleep deletes the notes it evicts,
+accuracy falls to 0.440, about half. Sleep helps because it demotes notes, not because it
+forgets them.

@@ -24,6 +24,7 @@ history mostly raises false alarms, and timing habits barely predict fresh decis
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
@@ -87,10 +88,27 @@ CHAT_PURPOSE = (
     "Write in the language of the conversation. Answer with the requested JSON only."
 )
 
-PURPOSES = {"habit": _PURPOSE, "trigger": TRIGGER_PURPOSE, "chat": CHAT_PURPOSE}
+# The same, with events the user places relative to the conversation ("three weeks ago")
+# worked out to a date while the conversation's own date is at hand: at question time the
+# answering model has to do that arithmetic from the note alone, and often gets it wrong.
+CHAT_RESOLVE_PURPOSE = CHAT_PURPOSE.replace(
+    " Do not record small talk.",
+    " When the user places an event relative to the conversation ('yesterday', 'last "
+    "Saturday', 'three weeks ago', 'for two months now'), keep their words and add the date "
+    "it works out to from the conversation's date, as '(about YYYY-MM-DD)'. Do not record "
+    "small talk.",
+)
+assert CHAT_RESOLVE_PURPOSE != CHAT_PURPOSE
+
+PURPOSES = {
+    "habit": _PURPOSE,
+    "trigger": TRIGGER_PURPOSE,
+    "chat": CHAT_PURPOSE,
+    "chat-resolve": CHAT_RESOLVE_PURPOSE,
+}
 # What one stored memory is called in the extraction task. The habit wording is kept byte for
 # byte: the response cache is keyed on the prompt.
-_UNIT = {"chat": "memory"}
+_UNIT = {"chat": "memory", "chat-resolve": "memory"}
 
 EXTRACT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -137,6 +155,47 @@ SLEEP_SCHEMA: dict[str, Any] = {
 def _finished(completion: Completion) -> bool:
     """False for cut-off or refused replies (the fakes in tests leave stop_reason unset)."""
     return completion.stop_reason in (None, "end_turn")
+
+
+_RETRY = (
+    "\n\nYour previous reply could not be used: it did not give the operations themselves. "
+    'Reply with one JSON object of this form: {"operations": [{"op": "ADD", "id": "", '
+    '"text": "..."}]}. The value of "operations" is a list, empty when there is nothing to '
+    "record. Do not repeat the schema."
+)
+_OPERATIONS_KEY = re.compile(r'"operations"\s*:\s*(?=\[)')
+
+
+def _operations(text: str) -> list[Any] | None:
+    """The operations of an extraction reply, or None when it holds none.
+
+    Besides the requested ``{"operations": [...]}``, three shapes small models produce are
+    read, each seen in hundreds of replies: the list wrapped in a copy of the schema whose
+    braces do not balance, the operations on their own without the wrapper, and a single
+    operation. A reply that only repeats the schema has no list and stays unusable.
+    """
+    try:
+        reply = json.loads(text)
+    except json.JSONDecodeError:
+        reply = None
+    if isinstance(reply, dict):
+        if isinstance(reply.get("operations"), list):
+            return reply["operations"]
+        if "op" in reply:
+            return [reply]
+    if isinstance(reply, list):
+        return reply
+    decoder = json.JSONDecoder()
+    if found := _OPERATIONS_KEY.search(text):
+        try:
+            return decoder.raw_decode(text, found.end())[0]
+        except json.JSONDecodeError:
+            return None
+    try:  # bare operations, their surrounding brackets cut off with the prose around them
+        bare = json.loads(f"[{text}]")
+    except json.JSONDecodeError:
+        return None
+    return bare if all(isinstance(op, dict) and "op" in op for op in bare) else None
 
 
 def _lines(events: Sequence[Observation]) -> str:
@@ -227,6 +286,18 @@ class SelfEditMemory:
                 "list if the new activity teaches nothing new.",
             ]
         )
+        at = batch[-1].start
+        if not self._ask(prompt, at):
+            # Asked once more, saying what was wrong: the wording differs, so a deterministic
+            # model (and the response cache) can give another reply.
+            self.stats["extract_retries"] += 1
+            if not self._ask(prompt + _RETRY, at):
+                self.failures["extract"] += 1
+        k = self._context_events
+        self._context = (self._context + batch)[-k:] if k else []
+
+    def _ask(self, prompt: str, at: datetime) -> bool:
+        """Ask for the batch's operations and apply them; False if the reply was unusable."""
         completion = self._llm.complete(
             model=self._extract_model,
             system=self._purpose,
@@ -236,10 +307,7 @@ class SelfEditMemory:
             effort=self._extract_effort,
             tag="selfedit_extract",
         )
-        if not (_finished(completion) and self._apply(completion.text, at=batch[-1].start)):
-            self.failures["extract"] += 1
-        k = self._context_events
-        self._context = (self._context + batch)[-k:] if k else []
+        return _finished(completion) and self._apply(completion.text, at=at)
 
     def _new_id(self) -> str:
         self._next_id += 1
@@ -247,11 +315,8 @@ class SelfEditMemory:
 
     def _apply(self, text: str, at: datetime) -> bool:
         """Apply the reply's operations as evidence seen at ``at``; False if unusable."""
-        try:
-            operations = json.loads(text).get("operations")
-        except (json.JSONDecodeError, AttributeError):
-            return False
-        if not isinstance(operations, list):
+        operations = _operations(text)
+        if operations is None:
             return False
         by_id = {item.id: item for item in self.items}
         for op in operations:

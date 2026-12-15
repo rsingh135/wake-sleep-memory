@@ -1,9 +1,15 @@
+import dataclasses
 import json
 from pathlib import Path
 
 import pytest
 
-from longmemeval.conditions import CONDITIONS, newest_that_fit
+from longmemeval.conditions import (
+    CONDITIONS,
+    OPTICAL_QUOTE_COST,
+    QuoteImages,
+    newest_that_fit,
+)
 from longmemeval.judge import Judged, judge, judge_prompt, parse_verdict, rule_for, summarize
 from longmemeval.loader import (
     QUESTION_TYPES,
@@ -644,3 +650,249 @@ def test_answer_prompt_names_notes_for_memory_conditions() -> None:
     cond = CONDITIONS["memory-lru"](_NoteTaker(), "m", 10_000)
     answer(llm, instance(), cond, model="m", history_budget=10_000)
     assert "## Your notes from past conversations" in llm.prompts[0]
+
+
+def test_retrieval_quotes_the_most_relevant_passages_within_the_budget() -> None:
+    from longmemeval.conditions import Retrieval
+    from memory.base import approx_tokens
+    from memory.relevance import LexicalRelevance
+
+    inst = instance()
+    condition = Retrieval("retrieval-lexical", LexicalRelevance())
+    whole = condition.history(inst, 100_000)
+    # A turn that shares nothing with the question is never quoted.
+    assert "my bike is blue" in whole and all(ln.startswith("> ") for ln in whole.splitlines())
+    small = condition.history(inst, 30)
+    assert (
+        small and approx_tokens(small) <= 30 and set(small.splitlines()) <= set(whole.splitlines())
+    )
+    assert condition.history(inst, 0) == ""
+    assert {"retrieval-lexical", "retrieval-dense", "memory-lru-archive-dense-record"} <= set(
+        CONDITIONS
+    )
+
+
+def test_oracle_eviction_keeps_the_evidence_notes_a_policy_would_drop() -> None:
+    inst = instance()
+    # A store with room for nothing: the policy alone drops every note, evidence included.
+    _, trace = CONDITIONS["memory-lru-dense"](_NoteTaker(), "m", 0).recall(inst, 0)
+    assert trace.kept == 0
+    # The oracle evicts evidence notes last, so with room for some notes they are the ones kept.
+    memory = CONDITIONS["memory-lru-dense-oracle"](_NoteTaker(), "m", 12).remember(inst)
+    assert memory.items and all(memory.protect(item) for item in memory.items)
+    plain = CONDITIONS["memory-lru-dense"](_NoteTaker(), "m", 12).remember(inst)
+    assert [i.text for i in plain.items] != [i.text for i in memory.items]
+
+
+def test_resolve_condition_asks_notes_to_work_out_relative_dates() -> None:
+    from memory.selfedit import CHAT_PURPOSE, PURPOSES
+
+    assert "memory-lru-archive-dense-record-resolve" in CONDITIONS
+    assert "(about YYYY-MM-DD)" in PURPOSES["chat-resolve"]
+    assert "(about YYYY-MM-DD)" not in CHAT_PURPOSE
+
+
+def test_again_condition_lets_the_model_search_twice_more() -> None:
+    from harness.llm import Completion, Usage
+    from longmemeval.conditions import CONDITIONS
+
+    class Quiet:
+        def complete(self, *, model, **_):
+            return Completion(text='{"operations": []}', model=model, usage=Usage())
+
+    name = "memory-lru-archive-dense-record-again"
+    condition = CONDITIONS[name](Quiet(), "m", 2000, "minimal")
+    assert condition.name == name
+    assert condition._make_memory()._search_again == 2
+    assert condition._make_memory()._search_relevance is None
+    keyword = CONDITIONS[name + "-keyword"](Quiet(), "m", 2000, "minimal")
+    assert keyword.name == name + "-keyword"
+    assert type(keyword._make_memory()._search_relevance).__name__ == "KeywordRelevance"
+
+
+def _needs_rendering() -> None:
+    pytest.importorskip("PIL")
+    from harness.optical import FONT
+
+    if not FONT.is_file():
+        pytest.skip(f"no font at {FONT}")
+
+
+def test_optical_prompt_sends_the_quotes_as_images_and_the_rest_as_text() -> None:
+    _needs_rendering()
+    from longmemeval.run import build_optical_prompt
+    from memory.cache import QUOTES_HEADING
+
+    inst = instance()
+    history = "\n".join(
+        ["- my bike is blue", QUOTES_HEADING, "> 2023-05-01 09:00 | user: my bike is blue", "> x"]
+    )
+    how = QuoteImages()
+    before, images, captions, after = build_optical_prompt(inst, history, "Your notes", how)
+    assert captions == []
+    assert before.startswith("## Your notes\n- my bike is blue\n" + QUOTES_HEADING)
+    assert "in the images that follow" in before and "> 2023-05-01" not in before
+    assert len(images) == 1 and images[0].startswith(b"\x89PNG")
+    assert after.startswith("## Today\n") and after.endswith("## Question\n" + inst.question)
+
+    # Nothing quoted: nothing to draw, and the prompt is the ordinary one.
+    assert build_optical_prompt(inst, "- my bike is blue", "Your notes", how) == (
+        build_prompt(inst, "- my bike is blue", "Your notes"),
+        [],
+        [],
+        "",
+    )
+    # Quotes without a note above them are still drawn.
+    before, images, _, _ = build_optical_prompt(inst, f"\n{QUOTES_HEADING}\n> x", "Your notes", how)
+    assert before.startswith("## Your notes\n(none)\n") and len(images) == 1
+
+
+def test_optical_prompt_keeps_the_best_quotes_as_text_and_draws_the_rest_a_day_an_image() -> None:
+    _needs_rendering()
+    from longmemeval.run import build_optical_prompt
+    from memory.cache import MORE_QUOTES_HEADING, QUOTES_HEADING
+
+    history = "\n".join(
+        [
+            "- a note",
+            QUOTES_HEADING,
+            "> 2023-05-02 09:00 | user: my bike is blue",
+            MORE_QUOTES_HEADING,
+            "> 2023-05-01 09:00 | user: I ride to work",
+            "> 2023-05-01 09:01 | assistant: good for you",
+            "and for the planet",
+            "> 2023-05-03 10:00 | user: it rained",
+        ]
+    )
+    how = QuoteImages(text_share=0.5, by_day=True, careful=True)
+    before, images, captions, _ = build_optical_prompt(instance(), history, "Your notes", how)
+    assert "> 2023-05-02 09:00 | user: my bike is blue" in before
+    assert "I ride to work" not in before and "it rained" not in before
+    assert before.split("\n")[-1].startswith(MORE_QUOTES_HEADING + " These are in the images")
+    assert "exactly as written" in before
+    assert captions == ["2023-05-01:", "2023-05-03:"] and len(images) == 2
+
+    # More days than the endpoint takes images: neighbouring days share an image.
+    many = [f"> 2023-06-{d:02d} 09:00 | user: day {d}" for d in range(1, 12)]
+    history = "\n".join(["- a note", QUOTES_HEADING, "> x", MORE_QUOTES_HEADING, *many])
+    _, images, captions, _ = build_optical_prompt(instance(), history, "Your notes", how)
+    assert len(images) == len(captions) == 8
+    assert captions[0] == "2023-06-01, 2023-06-02:" and captions[-1] == "2023-06-11:"
+    fewer = dataclasses.replace(how, max_images=6)
+    _, images, captions, _ = build_optical_prompt(instance(), history, "Your notes", fewer)
+    assert len(images) == len(captions) == 6
+    deepseek = CONDITIONS["memory-lru-archive-dense-record-optical-head-deepseek"]
+    asked = deepseek(_NoteTaker(), "m", 1000).quotes_as_images
+    assert (asked.px, asked.max_images, asked.by_day) == (14, 6, True)
+    kimi = CONDITIONS["memory-lru-archive-dense-record-optical-head-kimi"]
+    asked = kimi(_NoteTaker(), "m", 1000).quotes_as_images
+    assert (asked.px, asked.max_images, asked.by_day) == (8, 8, True)
+
+
+def test_answer_passes_images_only_for_a_condition_that_shows_quotes_as_images() -> None:
+    _needs_rendering()
+    from harness.llm import Completion, Usage
+    from memory.cache import QUOTES_HEADING
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def complete(self, **kwargs: object):
+            self.calls.append(kwargs)
+            return Completion(text="blue", model="m", usage=Usage())
+
+    class Recalls:
+        name, heading = "c", "Your notes"
+
+        def __init__(self, quotes_as_images: QuoteImages | None) -> None:
+            self.quotes_as_images = quotes_as_images
+
+        def history(self, instance: Instance, budget_tokens: int) -> str:
+            return f"- a note\n{QUOTES_HEADING}\n> 2023-05-01 09:00 | user: my bike is blue"
+
+    llm = Recorder()
+    answer(llm, instance(), Recalls(None), model="m", history_budget=100)
+    answer(llm, instance(), Recalls(QuoteImages()), model="m", history_budget=100)
+    answer(llm, instance(), Recalls(QuoteImages(by_day=True)), model="m", history_budget=100)
+    text, optical, by_day = llm.calls
+    assert "images" not in text and "after_images" not in text
+    assert "captions" not in optical and by_day["captions"] == ["2023-05-01:"]
+    assert "> 2023-05-01 09:00 | user: my bike is blue" in text["prompt"]
+    assert len(optical["images"]) == 1 and "my bike is blue" not in optical["prompt"]
+    assert optical["after_images"].endswith("## Question\n" + instance().question)
+
+
+def test_the_optical_condition_buys_more_quotes_and_asks_for_images() -> None:
+
+    plain = CONDITIONS["memory-lru-archive-dense-record"](_NoteTaker(), "m", 1000)
+    optical = CONDITIONS["memory-lru-archive-dense-record-optical"](_NoteTaker(), "m", 1000)
+    assert optical.name == "memory-lru-archive-dense-record-optical"
+    assert optical.quotes_as_images and not plain.quotes_as_images
+    assert optical._make_memory()._quote_cost == OPTICAL_QUOTE_COST < 1
+    assert plain._make_memory()._quote_cost == 1
+
+    name = "memory-lru-archive-dense-record-optical"
+    larger = CONDITIONS[name + "-14px"](_NoteTaker(), "m", 1000)
+    assert larger.name == name + "-14px" and larger.quotes_as_images.px == 14
+    assert OPTICAL_QUOTE_COST < larger._make_memory()._quote_cost < 1
+    # Charged as text: the same quotes as the plain condition, only sent as images.
+    for same, px in ((name + "-same", 12), (name + "-14px-same", 14)):
+        condition = CONDITIONS[same](_NoteTaker(), "m", 1000)
+        assert condition.name == same and condition.quotes_as_images.px == px
+        assert condition._make_memory()._quote_cost == 1
+    head = CONDITIONS[name + "-head"](_NoteTaker(), "m", 1000)
+    assert head.name == name + "-head" and head.quotes_as_images.by_day
+    assert head._make_memory()._full_quote_share == head.quotes_as_images.text_share > 0
+
+
+def test_a_worked_condition_ends_the_prompt_asking_for_the_working_with_or_without_images() -> None:
+    _needs_rendering()
+    from harness.llm import Completion, Usage
+    from longmemeval.run import SHOW_WORK
+    from memory.cache import QUOTES_HEADING
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def complete(self, **kwargs: object):
+            self.calls.append(kwargs)
+            return Completion(text="blue", model="m", usage=Usage())
+
+    class Recalls:
+        name, heading, show_work = "c", "Your notes", True
+
+        def __init__(self, quotes_as_images: QuoteImages | None) -> None:
+            self.quotes_as_images = quotes_as_images
+
+        def history(self, instance: Instance, budget_tokens: int) -> str:
+            return f"- a note\n{QUOTES_HEADING}\n> 2023-05-01 09:00 | user: my bike is blue"
+
+    llm = Recorder()
+    answer(llm, instance(), Recalls(None), model="m", history_budget=100)
+    answer(llm, instance(), Recalls(QuoteImages()), model="m", history_budget=100)
+    text, optical = llm.calls
+    end = "## Question\n" + instance().question + "\n\n## How to answer\n" + SHOW_WORK
+    assert text["prompt"].endswith(end) and optical["after_images"].endswith(end)
+    assert SHOW_WORK not in build_prompt(instance(), "- a note")
+
+    name = "memory-lru-archive-dense-record"
+    for worked in (name + "-worked", name + "-optical-head-worked", name + "-optical-same-worked"):
+        condition = CONDITIONS[worked](_NoteTaker(), "m", 1000)
+        assert condition.name == worked and condition.show_work
+    assert not CONDITIONS[name](_NoteTaker(), "m", 1000).show_work
+
+
+def test_each_part_of_the_optical_head_condition_can_be_taken_away():
+    name = "memory-lru-archive-dense-record-optical-head"
+    whole = CONDITIONS[name](_NoteTaker(), "m", 1000).quotes_as_images
+    assert (whole.text_share, whole.by_day, whole.careful) == (0.4, True, True)
+    for part, changed in (
+        ("no-text", {"text_share": 0.0}),
+        ("no-days", {"by_day": False, "cost": OPTICAL_QUOTE_COST}),
+        ("no-line", {"careful": False}),
+    ):
+        condition = CONDITIONS[f"{name}-{part}"](_NoteTaker(), "m", 1000)
+        assert condition.name == f"{name}-{part}"
+        assert condition.quotes_as_images == dataclasses.replace(whole, **changed)

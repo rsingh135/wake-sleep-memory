@@ -1,0 +1,32 @@
+\section{Motivation}
+
+An assistant that runs all day on its owner's machine accumulates far more history than it
+can read. The models that fit on a personal computer are small, and reading a long context
+is slow and unreliable for them, so the assistant has to answer from a small slice of what
+it has seen. What it keeps, what it lets go, and what it shows the model at question time
+decide whether it is useful.
+
+We study this with a memory that works in two phases. While \emph{awake}, the model writes
+short notes about each conversation. While \emph{asleep}, it moves the notes it has not
+used into an archive. At question time it \emph{recalls} a fixed 2{,}000 tokens: some notes
+and some passages quoted from the original conversations. We test on
+LongMemEval~\citep{wu2025longmemeval}, where each question comes with a chat history of
+115 to 130 thousand tokens, so the model sees under 2\% of it.
+
+Earlier memory systems for agents keep a stream of observations and
+reflections~\citep{park2023generative} or page text in and out of the
+context~\citep{packer2023memgpt}; retrieval over the raw record is the standard
+baseline~\citep{lewis2020rag}. We ask three questions about a small open-weight model,
+Qwen3.6-35B-A3B, for which community builds exist that run on high-memory consumer Apple
+hardware:
+\begin{itemize}\setlength{\itemsep}{0pt}\setlength{\topsep}{2pt}
+\item How close does notes plus retrieval get to a model that is handed the right evidence?
+\item Do other ways of laying out the memory help: quotes drawn as images of
+text~\citep{wei2025deepseekocr}, notes filed into pages, or quotes at two lengths?
+\item When the answer is wrong, is the memory at fault or the model reading it?
+\end{itemize}
+
+In short: the simple design scores 0.815 against 0.867 for a model given the evidence; of
+the three other layouts only images helped, and only on the weakest model; and a stronger
+model reading the same memory scores 7 points higher. For a small local model, the reading
+is the weak point, and that is where the layout of memory can matter.

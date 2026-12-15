@@ -11,6 +11,7 @@ from memory.baselines.recency import RecencyMemory
 from memory.cache import COMMITS, CacheMemory
 from memory.importance import ImportanceConfig
 from memory.ranked import RankedMemory
+from memory.relevance import EmbeddingRelevance
 from memory.selfedit import SelfEditMemory
 
 # Recall cap for the keep-everything ceiling: long histories still fit the decision model.
@@ -53,6 +54,19 @@ CONDITIONS: dict[str, MemoryFactory] = {
     "evict-lru": lambda user_id, llm: CacheMemory(llm, policy="lru"),
     "evict-lfu": lambda user_id, llm: CacheMemory(llm, policy="lfu"),
     "evict-scored": lambda user_id, llm: CacheMemory(llm, policy="scored"),
+    # The LongMemEval harness on this benchmark: evicted notes are demoted to an archive that
+    # recall still searches, recall is ranked by sentence embeddings, and three quarters of it
+    # quotes the raw activity record.
+    "evict-lru-archive-dense-record": lambda user_id, llm: CacheMemory(
+        llm,
+        policy="lru",
+        name="evict-lru-archive-dense-record",
+        archive=True,
+        relevance=EmbeddingRelevance(),
+        quote_scope="record",
+        note_share=0.25,
+        quotes_heading="From the activity those notes were written from:",
+    ),
     # Ablation: the scored policy without recall frequency (importance x recency only).
     "evict-scored-no-recall": lambda user_id, llm: CacheMemory(
         llm, policy="scored", name="evict-scored-no-recall", config=ImportanceConfig()

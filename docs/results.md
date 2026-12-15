@@ -4,6 +4,1037 @@ Aggregate numbers only. Per-decision records live in `runs/` (gitignored: they c
 dataset text). Add a dated entry per experiment; keep older entries for comparison.
 
 
+## 2026-12-12: checks a reviewer would ask for: noise, judge, baselines, ablations, and who limits the score (dev)
+
+Variant `s`, dev 150 (set `160d15d13ba2`), 2,000 / 2,000 unless said, same Opus 5.5 judge.
+Qwen3.6-35B-A3B at `medium` on tier `flex`; Kimi-K3.1-Pro at `minimal` on `asap`. "Text
+harness" is `memory-lru-archive-dense-record`.
+
+### Run-to-run noise
+
+The text harness answered five times from the same cached notes (the answers are not
+deterministic at temperature 0 on this endpoint):
+
+| Text harness, Qwen `medium` | Accuracy |
+|---|---|
+| rerun (2026-12-07) | 0.813 |
+| v2 | 0.813 |
+| rerun 3 | 0.780 |
+| rerun 4 | 0.840 |
+| rerun 5 | 0.827 |
+| mean, standard deviation | 0.815, 0.022 |
+
+Between two runs of one condition, questions that change grade: text 8 of 150, optical-head
+6 of 150 and 14 of 350 (held-out), optical-same 8 of 150, Kimi text 1 of 150.
+
+- **One dev run of Qwen says where a condition is to within about 4 points either way.**
+  `-excerpts` (0.827, 0.813, 0.813 and 0.820 over four runs: mean 0.818 against the text
+  harness's 0.815), `-pages` (0.813) and `-pages-nav` (0.787) are all inside the spread of
+  the text harness itself. So is `-optical-head` on dev at
+  0.860 against a best text run of 0.840; what speaks for it is the paired held-out result
+  (2026-12-08), not dev.
+
+### Judge
+
+Six batches (two full runs, 300 answers) were graded a second time by fresh graders with
+the same instructions: 297 of 300 verdicts the same, and the two runs' accuracies moved by
++0.007 and 0.000. No human labels yet.
+
+### Baselines and ablations at `medium`
+
+| Condition | What it is | Billed input | Accuracy [95% CI] | Multi-session (40) | Temporal (40) |
+|---|---|---|---|---|---|
+| `none` | the question alone | 139 | 0.080 [0.040, 0.127] | 0.10 | 0.10 |
+| `memory-lru-dense` | notes only, evicted notes deleted | 2,196 | 0.440 [0.367, 0.520] | 0.30 | 0.45 |
+| `retrieval-dense` | quotes only, no notes | 2,181 | 0.747 [0.680, 0.813] | 0.57 | 0.68 |
+| `memory-lru-archive-dense` | quotes only from the conversations behind the notes shown, notes half the recall | 2,225 | 0.793 [0.727, 0.860] | 0.80 | 0.70 |
+| text harness (5 runs) | | 2,218 | 0.815 mean | 0.70 to 0.80 | 0.72 to 0.78 |
+| `evidence` | every session the dataset marks, no budget (median 6,802 tokens) | 6,070 | 0.867 [0.807, 0.920] | 0.80 | 0.80 |
+
+- **Nothing is answered from the model's own knowledge:** `none` is right on 12 of 150, the
+  abstention questions and little else.
+- **The harness is about 7 points over plain retrieval at the same budget,** mostly on
+  multi-session questions, and about 5 under an oracle that reads three times as much.
+- **Deleting what is evicted costs almost half the score** (0.440). The archive is what
+  makes the design work: sleep that demotes, not sleep that forgets.
+- Whether quotes come from the whole record or only from behind the notes shown is not
+  separable (0.793 against a mean of 0.815), as at `minimal` (2026-12-02).
+
+### Who limits the score: the memory or the reader
+
+Kimi answers from the recall the Qwen harness produced (notes written and recalled by Qwen
+at `medium`; only the answering model changes), and from the oracle.
+
+| Memory written by | Read by | Accuracy [95% CI] |
+|---|---|---|
+| Qwen | Qwen | 0.813 (mean of 5: 0.815) |
+| Qwen | Kimi | 0.880 [0.827, 0.927] |
+| Kimi | Kimi (2026-12-03) | 0.920 [0.873, 0.960] |
+| oracle | Qwen | 0.867 [0.807, 0.920] |
+| oracle | Kimi | 0.940 [0.900, 0.973] |
+
+- **A stronger reader on the same memory gains 7 points:** Kimi against Qwen on Qwen's
+  recall, 12 gained / 2 lost (exact McNemar p = 0.013). Kimi reading Qwen's 2,000 tokens
+  scores at least as well as Qwen reading the oracle's 6,000.
+- **The writer matters too:** Kimi on its own notes is 4 points above Kimi on Qwen's notes
+  (9 / 3, p = 0.15, not separable on 150 questions).
+- Each model's harness is within 2 to 5 points of its own oracle (Kimi 0.920 against
+  0.940; Qwen 0.815 against 0.867).
+
+### Why the text harness is wrong when it is wrong
+
+The 28 misses of the 2026-12-07 text run, each read against the recall the model saw, by
+one reader (an Opus subagent; not checked by a second):
+
+| Primary cause | Questions |
+|---|---|
+| Says it does not know though the recall has the answer | 6 |
+| Only part of the evidence in the recall | 6 |
+| Date arithmetic | 4 |
+| Counting or adding up | 3 |
+| Uses the old value though the new one is there | 3 |
+| Evidence absent from the recall | 2 |
+| Generic answer to a preference question | 2 |
+| Misread | 1 |
+| Grade doubtful | 1 |
+
+- **20 of the 28 had every fact the answer needs in the recall.** The 8 that did not are
+  multi-session and temporal questions about counts and order.
+- In about 6, a note was wrong (two things merged, an event in the wrong month, an old
+  value kept) and the model followed the note though a correct quote was beside it.
+
+### Billed tokens
+
+Billed input per question at the same 2,000-token recall, Qwen `medium`: text 2,218,
+`-pages` 2,205, `-optical-head` 2,165, `-excerpts` 2,456. Only `-excerpts` ran over text.
+
+- Limits: dev only; one run of each new condition; the judge check is machine against
+  machine; the error table is one reader's.
+- Cost: $2.99 (the Kimi oracle run reads 6,000 tokens a question and is most of it). The
+  last two `-excerpts` reruns were graded after the rest and added on 2026-12-12.
+
+
+## 2026-12-10: quotes at two resolutions, `-excerpts` (dev)
+
+Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier `flex`, dev 150, effort `medium`, the
+cached `medium` notes, same Opus 5.5 judge. `-excerpts` is the text harness with its quotes
+at two resolutions: half of the room for quotes holds the most relevant passages whole, as
+before, and every passage after them is cut to the sentences that say most about the
+question (about 30 tokens, with its date and speaker). The words are the record's own, and
+no model call is added. Notes are unchanged.
+
+| Condition | Quotes a question | Evidence turns quoted | of them as an excerpt only | Billed input | Accuracy [95% CI] | Multi-session (40) | Temporal (40) | Knowledge-update (23) |
+|---|---|---|---|---|---|---|---|---|
+| text harness, rerun (2026-12-07) | 16 | 183 of 266 | | 2,218 | 0.813 [0.753, 0.873] | 0.750 | 0.775 | 0.783 |
+| text harness, v2 | 16 | 183 of 266 | | | 0.813 [0.747, 0.873] | 0.750 | 0.775 | 0.783 |
+| `-excerpts` | 32 (9 whole) | 211 of 266 | 53 | 2,456 | 0.827 [0.760, 0.887] | 0.800 | 0.725 | 0.870 |
+
+| `-excerpts` against | Gained / lost | where it quoted more evidence (25) | same evidence, some now an excerpt (19) | same (106) |
+|---|---|---|---|---|
+| text rerun | 6 / 4 | 1 / 0 | 1 / 1 | 4 / 3 |
+| text v2 | 7 / 5 | 2 / 0 | 0 / 2 | 5 / 3 |
+
+- **A tie with text: 0.827 against 0.813, two questions, 6 gained and 4 lost.** Twice as many
+  quotes fit and 28 more evidence turns reach the model (more than the image tail's 201),
+  and the answers barely move. As with the image tail, more evidence quoted is not what was
+  missing: on the 25 questions that gained evidence only 5 were wrong from text, and 1 or 2
+  of them turned right.
+- Cutting evidence to an excerpt did little harm: of the 19 questions where a turn that
+  text quoted whole is now an excerpt, 1 or 2 were lost and 0 or 1 gained.
+- Most of what changed is on the 106 questions whose evidence is quoted the same, which is
+  what two runs of one condition also do.
+- **The budget is not quite equal.** The recall is within 2,000 by the harness's count, but
+  the answer call billed 2,456 input tokens against 2,218: the dates and speaker names that
+  open every excerpt cost more real tokens than the count gives them. So `-excerpts` had
+  about 240 tokens more than text and still only tied.
+- Limits: one run, dev only, one model, a fixed half-and-half split.
+- Cost: $0.09.
+
+
+## 2026-12-09: memory as pages, `-pages` and `-pages-nav` (dev)
+
+Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier `flex`, dev 150, effort `medium`, the
+cached `medium` notes, same Opus 5.5 judge. `-pages` is the text harness with one more step
+at sleep: one call at effort `minimal` files each new note onto at most two pages by
+subject. Recall takes notes in rank order as before, but a note on a page brings its whole
+page (oldest first) while it fits the note share. `-pages-nav` also shows the model the
+page index first and lets it open up to 3 pages. Quotes and budget are unchanged. The two
+text rows are the existing runs of the same harness.
+
+| Condition | Evidence notes shown | Notes shown | Accuracy [95% CI] | Multi-session (40) | Temporal (40) | Knowledge-update (23) |
+|---|---|---|---|---|---|---|
+| text harness, rerun (2026-12-07) | 243 of 266 | 1,930 | 0.813 [0.753, 0.873] | 0.750 | 0.775 | 0.783 |
+| text harness, v2 | 243 of 266 | 1,930 | 0.813 [0.747, 0.873] | 0.750 | 0.775 | 0.783 |
+| `-pages` | 243 of 266 | 1,822 | 0.813 [0.753, 0.873] | 0.725 | 0.750 | 0.826 |
+| `-pages-nav` | 233 of 266 | 1,833 | 0.787 [0.720, 0.853] | 0.675 | 0.700 | 0.826 |
+
+| Comparison | Gained / lost |
+|---|---|
+| `-pages` vs text rerun | 5 / 5 |
+| `-pages` vs text v2 | 5 / 5 |
+| `-pages-nav` vs text rerun | 5 / 9 |
+| `-pages-nav` vs text v2 | 5 / 9 |
+| `-pages-nav` vs `-pages` | 1 / 5 |
+
+- **Pages tie text: 0.813 against 0.813, 5 gained and 5 lost.** Filing changes which
+  neighbours a relevant note arrives with, not whether it arrives: the same 243 evidence
+  notes are shown. Multi-session and temporal are each one question lower, which is noise at
+  40 questions.
+- **Letting the model open pages is worse: 0.787, 1 gained and 5 lost against `-pages`.**
+  The opened pages come first in the note share and push out ranked notes; 10 fewer
+  evidence notes are shown. On 102 of 150 questions the recall was identical to `-pages`
+  (the answers came from the response cache), so the whole change is in 48 questions.
+- No filing reply was unusable. Filing at `minimal` is loose: a page is often named after
+  its first note and then used as a catch-all, so "the whole page" holds unrelated notes.
+  That is the first thing to fix before judging the idea.
+- Limits: one run per condition, dev only, one model; the differences from text are inside
+  run-to-run noise (the two text runs differ on several questions at the same accuracy).
+- Cost: $0.56 ($0.36 filing, $0.09 navigation, $0.11 answers), plus about $0.13 of smoke
+  tests. Filing is 5,875 calls and most of the wall time (about 2 hours a run).
+
+
+## 2026-12-09: where the `-optical-head` gain on Qwen comes from (no new runs)
+
+A split of the 2026-12-07 and 2026-12-08 dev runs by what recall quoted, to ask why Qwen
+gains and DeepSeek and Kimi do not. Evidence turns are the dataset's labels, read from the
+traces; "all evidence" means every labelled turn of the question was quoted (143 answerable
+questions with labels per model).
+
+| Model (answer effort) | Evidence turns quoted, text / optical | Questions where optical quoted more: gained / lost | Questions with the same evidence: gained / lost |
+|---|---|---|---|
+| Qwen (`medium`), optical run 1 | 183 / 201 of 266 | 17: 1 / 2 | 133: 9 / 1 |
+| Qwen (`medium`), optical run 2 | 183 / 201 | 17: 2 / 2 | 133: 10 / 3 |
+| DeepSeek (`medium`) | 183 / 198 | 15: 1 / 0 | 135: 2 / 4 |
+| Kimi (`minimal`) | 184 / 204 | 19: 1 / 3 | 131: 2 / 2 |
+
+| Accuracy when all evidence was quoted | Text | Optical |
+|---|---|---|
+| Qwen | 0.822 (90) | 0.892 and 0.912 (102) |
+| DeepSeek | 0.933 (90) | 0.940 (100) |
+| Kimi | 0.956 (91) | 0.952 (104) |
+
+- **The Qwen gain is not from the extra evidence.** On the 17 questions where the images
+  let recall quote more labelled turns, optical wins and loses about equally. The gain is
+  on the 133 questions where both arms quoted the same evidence.
+- **It is Qwen answering better from evidence it already had:** 0.82 to about 0.90 when
+  everything was quoted. DeepSeek and Kimi are at 0.93 and 0.96 there from text, so the
+  same change has nothing to move.
+- Qwen writes about a fifth more output with the image tail at `medium` (1,353 tokens
+  against 1,122, mostly reasoning); DeepSeek's and Kimi's output lengths do not change.
+  Longer reasoning is the likeliest cause, not shown: no run varies it alone.
+- This corrects the reading in the entries below that the image tail helps by fitting more
+  evidence into the budget. It fits more, on all three models, and that is not what helps.
+- Limits: after-the-fact split of existing runs; the Qwen text arm here is its rerun.
+
+
+## 2026-12-08: `-optical-head` on a third model, Kimi-K3.1-Pro (dev)
+
+Kimi-K3.1-Pro, variant `s`, 2,000 / 2,000, tier `asap`, dev 150, effort `minimal` (its
+`minimal` and `medium` are one level), the cached `minimal` notes, same Opus 5.5 judge.
+`-optical-head-kimi` is `-optical-head` at Verdana 8px, the smallest this model read back
+as well as text (2026-12-05); it takes 8 images a request. The image tail bills 0.47 per
+token of the text drawn, measured on 12 dev questions; the budget charges 0.50. The text
+harness was answered a second time past the response cache. GLM-5.3 was to be the fourth
+model, but the endpoint refuses it images.
+
+| Condition | Billed input | Output tokens | Evidence turns quoted | Accuracy [95% CI] | Temporal (40) |
+|---|---|---|---|---|---|
+| text harness (2026-12-03) | 2,042 | 120 | 184 of 266 | 0.920 [0.873, 0.960] | 0.875 |
+| text harness, rerun | 2,042 | 118 | 184 of 266 | 0.913 [0.867, 0.953] | 0.875 |
+| `-optical-head-kimi` | 2,078 | 120 | 204 of 266 | 0.907 [0.860, 0.947] | 0.825 |
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| optical vs text | 3 / 5 | -0.013 [-0.053, +0.020] | 0.73 |
+| optical vs text rerun | 3 / 4 | -0.007 [-0.040, +0.027] | 1.0 |
+| text rerun vs text | 0 / 1 | -0.007 [-0.020, 0.000] | 1.0 |
+
+- **No gain on Kimi either: a tie, a question or two below text.** With DeepSeek that makes
+  two models where the image tail quotes more evidence (204 against 184 turns here) and the
+  answers are no better. The gain is Qwen's so far.
+- Kimi is the model that reads the smallest font and answers best from text (0.92), so
+  there is little left to gain; its temporal score is 2 questions lower with images, as on
+  DeepSeek.
+- Limits: one optical run, dev only; the optical arm billed 36 tokens more per question
+  than text, so the charge of 0.50 is slightly low.
+- Cost: $1.41, calibration included.
+
+
+## 2026-12-08: `-optical-head` on a second model, DeepSeek-V4.1-Flash (dev)
+
+Whether the Qwen result carries to another model. DeepSeek-V4.1-Flash-1017, variant `s`,
+2,000 / 2,000, tier `asap`, dev 150, the cached `minimal` notes in every run, same Opus 5.5
+judge, one run each. `-optical-head-deepseek` is `-optical-head` as this model needs it:
+Verdana 14px (the smallest it reads back as well as text, 2026-12-05) and at most 6 images a
+request, which is all it takes. Its image tail bills 0.65 per token of the text drawn,
+measured on 40 dev questions, against 0.60 for Qwen at 12px; the budget charges 0.68.
+
+| Condition | Effort | Billed input | Output tokens | Accuracy [95% CI] | Temporal (40) |
+|---|---|---|---|---|---|
+| text harness (2026-12-03) | `minimal` | 1,998 | 50 | 0.853 [0.793, 0.907] | 0.825 |
+| `-optical-head-deepseek` | `minimal` | 1,989 | 48 | 0.853 [0.793, 0.913] | 0.800 |
+| text harness | `medium` | 2,023 | 144 | 0.887 [0.833, 0.933] | 0.875 |
+| `-optical-head-deepseek` | `medium` | 2,014 | 161 | 0.880 [0.827, 0.927] | 0.825 |
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| optical vs text, `minimal` | 2 / 2 | 0.000 [-0.027, +0.027] | 1.0 |
+| optical vs text, `medium` | 3 / 4 | -0.007 [-0.040, +0.027] | 1.0 |
+| text, `medium` vs `minimal` | 10 / 5 | +0.033 [-0.013, +0.087] | 0.30 |
+| optical, `medium` vs `minimal` | 7 / 3 | +0.027 [-0.013, +0.067] | 0.34 |
+
+- **The gain does not carry over: a tie with text at both efforts.** On Qwen the same
+  condition was +4.7 points on dev at `medium`.
+- **The images buy less here.** The optical arm quotes 198 of 266 evidence turns against 183
+  for text, about a fifth more text for the same billed input, because this model bills
+  small images at more than their share of pixels and takes fewer of them.
+- **No sign of the terse answers Qwen gave on images at `minimal`:** 48 output tokens
+  against 50, and the same score.
+- Reasoning at answer time points the same way as on Qwen (+3.3 and +2.7 points) but is not
+  significant on 150 questions.
+- Limits: one run per arm, dev only, one further model; the rendering differs from Qwen's
+  (14px, 6 images), so this is the condition as each model can take it, not the same pixels.
+- Cost: about $0.13, calibration included.
+
+
+## 2026-12-08: a second held-out draw of `-optical-head`
+
+The held-out `-optical-head` run of 2026-12-07, answered again past the response cache.
+Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier `flex`, answers at `medium`, the cached
+`minimal` notes, same Opus 5.5 judge, held-out 350 (set `4bdebd0c6aa9`).
+
+| Condition | Draw 1 | Draw 2 [95% CI] | Verdicts that flipped |
+|---|---|---|---|
+| text harness with reasoning | 0.851 (`medium`) | 0.843 [0.806, 0.880] (`high`) | 4 up, 7 down |
+| `-optical-head` | 0.871 | 0.871 [0.837, 0.906] | 7 up, 7 down |
+
+| `-optical-head` vs text | Gained / lost | Difference | Exact McNemar p |
+|---|---|---|---|
+| draw 1 vs text `medium` | 16 / 9 | +0.020 | 0.23 |
+| draw 1 vs text `high` | 16 / 6 | +0.029 | 0.052 |
+| draw 2 vs text `medium` | 18 / 11 | +0.020 | 0.27 |
+| draw 2 vs text `high` | 19 / 9 | +0.029 | 0.087 |
+| mean of both draws, each arm | | +0.024 [0.000, +0.050] | |
+
+- **The held-out lead repeats at the same size:** 0.871 twice against 0.851 and 0.843, ahead
+  in all four pairings by 2.0 to 2.9 points, none significant alone.
+- **Averaged over both draws the difference is +2.4 points with an interval that reaches
+  zero** (paired bootstrap over questions, 10,000 resamples; 3% of them at or below zero).
+- Questions `-optical-head` got right in both draws and text wrong in both: 9 (multi-session
+  4, knowledge-update 3, two others). The reverse: 5.
+- Limits: the averaged comparison was chosen after seeing the first three runs; the second
+  text draw is the `high` run, which behaves as `medium` on this endpoint (entry below) but
+  is not a rerun under the same label; the four pairings share runs and are not independent
+  tests; one model.
+- One answer in the rerun was cut off (counted wrong). Cost: $0.22.
+
+
+## 2026-12-08: optical memory at `medium`: reruns, what each part of `-optical-head` is worth, and effort `high`
+
+Three follow-ups to the 2026-12-07 entry. Qwen3.6-35B-A3B, variant `s`, 2,000 / 2,000, tier
+`flex`, same Opus 5.5 judge. Dev runs use the cached `medium` notes, the held-out run the
+cached `minimal` ones, as before.
+
+### Reruns of the optical arms (dev 150, answers again past the response cache)
+
+| Condition | First run | Rerun [95% CI] | Verdicts that flipped |
+|---|---|---|---|
+| text harness (2026-12-07) | 0.813 | 0.813 [0.753, 0.873] | 4 up, 4 down |
+| `-optical-same` | 0.840 | 0.827 [0.767, 0.887] | 3 up, 5 down |
+| `-optical-head` | 0.860 | 0.860 [0.800, 0.913] | 3 up, 3 down |
+
+| Comparison (reruns) | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| `-optical-head` vs text | 12 / 5 | +0.047 [-0.007, +0.100] | 0.14 |
+| `-optical-same` vs text | 7 / 5 | +0.013 [-0.033, +0.060] | 0.77 |
+| `-optical-head` vs `-optical-same` | 9 / 4 | +0.033 [-0.013, +0.080] | 0.27 |
+
+### `-optical-head` with one part taken away (dev 150, one run each)
+
+`-optical-head-no-text` puts every quote in an image, `-no-days` fills the images top to
+bottom instead of one per day, `-no-line` drops the line on reading the images exactly.
+Gained / lost is against the first `-optical-head` run; against its rerun the counts are
+5 / 10, 3 / 8 and 3 / 6.
+
+| Condition | Billed input | Output tokens | Accuracy [95% CI] | Temporal (40) | Gained / lost | p |
+|---|---|---|---|---|---|---|
+| `-optical-head` | 2,165 | 1,353 | 0.860 [0.800, 0.913] | 0.825 | | |
+| `-optical-head-no-line` | 2,141 | 1,218 | 0.840 [0.780, 0.900] | 0.800 | 4 / 7 | 0.55 |
+| `-optical-head-no-text` | 2,050 | 1,697 | 0.827 [0.767, 0.887] | 0.725 | 5 / 10 | 0.30 |
+| `-optical-head-no-days` | 2,134 | 1,399 | 0.827 [0.760, 0.887] | 0.750 | 2 / 7 | 0.18 |
+| text harness (rerun) | 2,218 | 1,122 | 0.813 [0.753, 0.873] | 0.775 | | |
+
+### Effort `high` (text harness)
+
+| Questions | `medium` | `high` [95% CI] | Gained / lost | p | Output tokens, `medium` / `high` |
+|---|---|---|---|---|---|
+| dev 150 | 0.813 | 0.820 [0.760, 0.880] | 3 / 2 | 1.0 | 1,122 / 1,091 |
+| held-out 350 | 0.851 | 0.843 [0.806, 0.880] | 4 / 7 | 0.55 | 1,147 / 1,159 |
+
+| Held-out comparison against the `high` run | Gained / lost | Difference [95% CI] | p |
+|---|---|---|---|
+| text at `high` vs text at `minimal` | 26 / 12 | +0.040 [+0.006, +0.074] | 0.034 |
+| `-optical-head` at `medium` vs text at `high` | 16 / 6 | +0.029 [+0.003, +0.057] | 0.052 |
+
+- **The `-optical-head` gain on dev repeats:** 0.860 in both runs against 0.813 in both text
+  runs, +4.7 points, p = 0.09 and 0.14. `-optical-same` is a tie with text (1 to 3 points)
+  at a third less input.
+- **No one part of `-optical-head` carries it.** Each removal lands between the text harness
+  and the whole condition, none significantly below it. The text head and the image per day
+  are each worth about 3 points here and the reading line about 2; without the text head or
+  the days it is the temporal questions that go (0.825 to 0.725 and 0.750). On 150
+  questions these sizes are an indication only.
+- **`high` is not a higher effort for this model on this endpoint.** It is sent, and Qwen
+  reasons no longer than at `medium` and scores the same, so its thinking looks on or off.
+  Whether more reasoning than `medium` helps needs another model.
+- **The two `high` runs therefore serve as second draws of the text harness with reasoning.**
+  Held-out, reasoning against none is +4.0 points (p = 0.034) after +4.9 (p = 0.008), and
+  `-optical-head` is ahead of this draw too (16 / 6) as of the first (16 / 9). The optical
+  run is the same one in both, so these are not two independent tests.
+- Cut-off answers (the reasoning used all its room, counted wrong): 2 in `-no-text`, 1 in
+  `-no-line`, 1 in the `-optical-same` rerun, none elsewhere.
+- Limits: one model; ablation arms run once; `-no-days` is billed at the plain image rate, so
+  it also quotes a little more than the condition it is compared with.
+- Cost: about $0.80 for the eight runs.
+
+
+## 2026-12-07: optical memory when the answering model reasons, dev and held-out
+
+Follow-up to the 2026-12-05 entry, which ran everything at effort `minimal`. Same conditions,
+unchanged, with the answers at effort `medium` and no added prompt line. Qwen3.6-35B-A3B,
+variant `s`, 2,000 / 2,000, tier `flex`, same Opus 5.5 judge, one answer per question per run.
+
+### Dev 150 (set `160d15d13ba2`), notes and answers at `medium`
+
+Notes are the cached ones of the 2026-12-02 `medium` harness run. The text harness was
+answered again past the response cache, so the comparison is same-day and has a noise
+estimate.
+
+| Condition | Billed input | Output tokens | Accuracy [95% CI] | Temporal (40) | Abstention (12) |
+|---|---|---|---|---|---|
+| `memory-lru-archive-dense-record` (text), 2026-12-02 | 2,218 | 1,135 | 0.813 [0.747, 0.873] | 0.775 | 10 |
+| the same, answers rerun past the cache | 2,218 | 1,122 | 0.813 [0.753, 0.873] | 0.775 | 11 |
+| `-optical-same` (the text arm's quotes at 12px) | 1,453 | 1,494 | 0.840 [0.773, 0.893] | 0.775 | 11 |
+| `-optical-head` (best quotes as text, more as images) | 2,165 | 1,353 | 0.860 [0.800, 0.913] | 0.825 | 11 |
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| text rerun vs text | 4 / 4 | 0.000 [-0.033, +0.040] | 1.0 |
+| `-optical-same` vs text rerun | 9 / 5 | +0.027 [-0.020, +0.073] | 0.42 |
+| `-optical-head` vs text rerun | 10 / 3 | +0.047 [0.000, +0.093] | 0.09 |
+| `-optical-head` vs text (2026-12-02) | 11 / 4 | +0.047 [0.000, +0.100] | 0.12 |
+| `-optical-same` at `medium` vs at `minimal` | 19 / 6 | +0.087 [+0.027, +0.153] | 0.015 |
+| `-optical-head` at `medium` vs at `minimal` | 21 / 8 | +0.087 [+0.020, +0.153] | 0.024 |
+
+### Held-out 350 (set `4bdebd0c6aa9`), answers at `medium`, notes at `minimal`
+
+The conditions were fixed on dev before this run. The notes are the cached `minimal` ones of
+the 2026-12-03 held-out run (`--note-effort minimal`, new flag): writing them again at
+`medium` was estimated at $15 to $18. So this is not the dev setup exactly; both arms share
+the same notes, and the text row at `minimal` is the 2026-12-03 run.
+
+| Condition | Accuracy [95% CI] | Evidence turns quoted |
+|---|---|---|
+| text harness, answers at `minimal` (2026-12-03) | 0.803 [0.760, 0.843] | n/a |
+| text harness, answers at `medium` | 0.851 [0.814, 0.889] | 428 of 629 |
+| `-optical-head`, answers at `medium` | 0.871 [0.834, 0.906] | 467 of 629 |
+
+| Question type (n) | text `medium` | `-optical-head` `medium` |
+|---|---|---|
+| single-session-user (49) | 0.959 | 0.959 |
+| single-session-assistant (39) | 0.949 | 0.923 |
+| single-session-preference (21) | 0.571 | 0.619 |
+| multi-session (93) | 0.753 | 0.785 |
+| temporal-reasoning (93) | 0.903 | 0.892 |
+| knowledge-update (55) | 0.873 | 0.964 |
+| answerable (332) | 0.852 | 0.870 |
+| abstention (18) | 0.833 | 0.889 |
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| `-optical-head` vs text, both `medium` | 16 / 9 | +0.020 [-0.009, +0.049] | 0.23 |
+| text at `medium` vs text at `minimal` | 27 / 10 | +0.049 [+0.017, +0.083] | 0.008 |
+| `-optical-head` at `medium` vs text at `minimal` | 36 / 12 | +0.069 [+0.031, +0.109] | 0.001 |
+
+- **With reasoning the image side effect goes away.** At `minimal` the image arms answered
+  tersely, skipped date arithmetic and guessed where they should decline (2026-12-05). At
+  `medium`, with no change to the prompt, temporal questions go from 0.500 to 0.775 and 0.825
+  on dev (24 gained, 0 lost over the two arms) and abstention is back to 11 of 12.
+- **Optical is then ahead of text, by a little, and not significantly:** +4.7 points on dev
+  (p = 0.09), +2.0 held-out (p = 0.23). The direction is the same in both; the held-out gain
+  is in knowledge-update (5 gained, 0 lost) and multi-session (6 / 3). It quotes more of the
+  evidence for the same input tokens (467 against 428 evidence turns held-out).
+- **It is not cheaper at `medium`.** Qwen reasons 20 to 30% longer when images are in the
+  prompt and output costs 8 times input, so a question costs about 15% more ($0.65 against
+  $0.57 per 1,000 on dev) even where the input is a third smaller.
+- **Answering at `medium` from notes written at `minimal` is worth 5 points held-out**
+  (27 gained, 10 lost, p = 0.008), mostly temporal (12 / 2) and multi-session (10 / 3). No
+  note is rewritten, so this costs only the answering model's reasoning.
+- The prompt line of 2026-12-05 that asks for the working does at `minimal` about what
+  `medium` does without it (text harness on dev: 0.807 with the line, 0.813 at `medium`). It
+  is a reader prompt shaped by this benchmark's date questions, not part of the memory, and
+  is not adopted.
+- Noise: the dev rerun flipped 8 of 150 verdicts, net zero. The optical arms were each run
+  once.
+- Limits: one model. Dev and held-out differ in the effort the notes were written at.
+  `-optical-head` changes three things at once (text head, an image per day, a line on
+  reading). The discount is this endpoint's per-pixel billing.
+- Cost: dev runs about $0.30, held-out $0.42.
+
+
+## 2026-12-05: recalled quotes sent as images of text (optical memory), Qwen dev
+
+Question: the endpoint bills an image by its pixels, and a page of text drawn small costs
+fewer tokens than the text. Does the harness do better when it spends that discount on more
+quotes, or as well when it keeps the same quotes and sends a smaller prompt? Branch
+`optical/quotes-as-images`. Exploratory, dev split only; nothing here was run held-out.
+
+### Readback test (`scripts/optical_kill_test.py`)
+
+40 pages of dense-retrieval output (about 1,455 ruler tokens each), 357 fill-in-the-blank
+questions on numbers, names and dates, scored by exact match on letters and digits. Billing
+measured on Qwen: one input token per 32x32 pixels, plus about 2 per image. The pass bar was
+set before the runs: at least 2x fewer tokens with at least 95% of the text arm's accuracy.
+
+| Model | Text arm | Smallest rendering that kept 95% of it | Tokens saved |
+|---|---|---|---|
+| Qwen3.6-35B-A3B | 0.963 | Verdana 12px, 0.970 | 2.04x |
+| DeepSeek-V4.1-Flash | 0.986 | Verdana 14px, 0.959 | 2.21x |
+| Kimi-K3.1-Pro | 1.000 | Verdana 8px, 0.972 | 2.56x |
+
+- The font matters: Verdana reads far better than Arial at small sizes. Dates fail first, and
+  past about 3x every model collapses.
+- Kimi left 9 of 40 pages incomplete at the smallest fonts. Some name questions can be
+  guessed without the page (DeepSeek's blank arm: 0.30 on names).
+- A first version of the questions ("which three words follow") was unreliable even as text
+  (text arm 0.789) and was replaced before these numbers.
+
+### LongMemEval, dev 150 (set `160d15d13ba2`), Qwen3.6-35B-A3B at `minimal`
+
+Variant `s`, `--history-budget 2000 --store-budget 2000`, tier `flex`, same Opus 5.5 judge
+(medium effort, Claude Code subagents), one answer per question per run. Notes are the cached
+ones of the 2026-12-02 harness run, so every arm recalls from the same store. "Billed input"
+is the endpoint's own count, mean per question. All comparisons are paired on the 150.
+
+| Condition | Billed input | Accuracy [95% CI] | Temporal (40) | Abstention (12) |
+|---|---|---|---|---|
+| `memory-lru-archive-dense-record` (text) | 2,202 | 0.780 | 0.600 | 12 |
+| the same, answers rerun past the cache | 2,204 | 0.767 | 0.600 | 11 |
+| `-optical` (all quotes as 12px images, 2x the quotes) | 2,032 | 0.740 [0.673, 0.807] | 0.575 | 10 |
+| the same, answers rerun past the cache | 2,032 | 0.740 | 0.575 | 10 |
+| `-optical-14px` (1.4x the quotes) | 2,054 | 0.773 | 0.575 | 9 |
+| `-optical-head` (best quotes as text, rest as images) | 2,148 | 0.773 [0.707, 0.833] | 0.500 | 8 |
+| `-optical-same` (the text arm's quotes at 12px) | 1,440 | 0.753 [0.687, 0.820] | 0.500 | 8 |
+| `-optical-14px-same` (the text arm's quotes at 14px) | 1,673 | 0.700 [0.627, 0.767] | 0.475 | 8 |
+| `-worked` (text, prompt asks for the working) | 2,250 | 0.807 [0.747, 0.867] | 0.725 | 12 |
+| `-optical-head-worked` | 2,194 | 0.813 [0.753, 0.873] | 0.725 | 11 |
+| `-optical-same-worked` | 1,486 | 0.780 [0.713, 0.847] | 0.650 | 11 |
+
+`-optical-head` keeps 40% of the room for quotes as text for the best-ranked ones, draws the
+rest one image per day with the day in text above it, and adds a line on reading the images.
+`-worked` ends the prompt with: "First list the dated facts from the record that you are
+using, then work out the answer from them. If the record does not say what is asked, say that
+you do not have that information."
+
+| Comparison | Gained / lost | Difference [95% CI] | Exact McNemar p |
+|---|---|---|---|
+| `-optical` vs text | 9 / 15 | -0.040 [-0.107, +0.027] | 0.31 |
+| `-optical-14px` vs text | 7 / 8 | -0.007 | 1.0 |
+| `-optical-head` vs text | 9 / 10 | -0.007 [-0.067, +0.053] | 1.0 |
+| `-optical-same` vs text | 6 / 10 | -0.027 [-0.080, +0.020] | 0.45 |
+| `-optical-14px-same` vs text | 8 / 20 | -0.080 [-0.147, -0.013] | 0.036 |
+| `-worked` vs text | 9 / 5 | +0.027 [-0.020, +0.080] | 0.42 |
+| `-optical-head-worked` vs `-worked` | 8 / 7 | +0.007 [-0.040, +0.060] | 1.0 |
+| `-optical-same-worked` vs `-worked` | 5 / 9 | -0.027 [-0.073, +0.020] | 0.42 |
+| `-optical-same-worked` vs text | 9 / 9 | 0.000 [-0.053, +0.053] | 1.0 |
+| text rerun vs text | 2 / 4 | -0.013 | 0.69 |
+| `-optical` rerun vs `-optical` | 1 / 1 | 0.000 | 1.0 |
+
+- **More quotes for the same tokens does not beat text.** The image arms quote more of the
+  evidence (200 to 208 of 266 evidence turns, against 183) and score the same or lower. With
+  the prompt held equal the two tie (`-optical-head-worked` 0.813, `-worked` 0.807).
+- **The same quotes for fewer tokens costs little.** At 12px the prompt is about a third
+  smaller (1,486 against 2,250 billed input tokens with the working asked for) for 0 to 3
+  points, none of it significant at 150 questions; the direction is slightly negative in
+  each pairing.
+- **Images change how Qwen answers.** In every arm with images and without the added line it
+  writes about a third as much on temporal questions (40 to 63 output tokens, against 160),
+  works out fewer dates, and answers 2 to 4 of the 12 abstention questions it should
+  decline. Asking for the working undoes most of this: temporal questions 9 gained, 0 lost
+  for `-optical-head`, 8 gained, 2 lost for `-optical-same`.
+- **Asking for the working helps the text harness too**, all of it on temporal questions
+  (5 gained, 0 lost; 0.600 to 0.725). Not significant overall, and not yet run held-out.
+- Where the evidence ranks (free check, cached notes): 183 of 266 evidence turns are within
+  the first 1,455 ruler tokens of the passage ranking, 206 within 2,645; the questions
+  `-optical` lost mostly had their evidence in the first 500.
+- Unexplained: 14px did worse than 12px on the same quotes (6 / 14, p = 0.12), though 14px
+  with more quotes scored 0.773.
+- Limits: one model, one history size, single runs apart from the two reruns. The discount
+  is this endpoint's per-pixel billing on Qwen; Kimi billed about 40% more per image. The
+  endpoint takes at most 8 images a request. `-optical-head` changes three things at once.
+- Cost: the ten LongMemEval runs about $0.20 together by token arithmetic; the readback
+  test about $2 (almost all Kimi), not confirmed against the bill.
+
+
+## 2026-12-03: the harness on the held-out 350 questions, and on DeepSeek (#51, #58)
+
+### Held-out split: the harness beats plain retrieval and the whole history
+
+The method was fixed as `memory-lru-archive-dense-record` before these runs and not changed
+after. Held-out split, 350 questions, set `4bdebd0c6aa9`, variant `s`, Qwen3.6-35B-A3B at
+`minimal`, `--history-budget 2000 --store-budget 2000`, same Opus 5.5 judge. Each question was
+answered once per condition. `full` and `evidence` are the #37 held-out runs; their
+per-question grades were shared by Ty, so every comparison is paired on the same 350.
+
+| Condition | Accuracy [95% CI] |
+|---|---|
+| `retrieval-dense` | 0.671 [0.620, 0.723] |
+| `full` (#37) | 0.709 [0.660, 0.754] |
+| `memory-lru-archive-dense-record` | **0.803 [0.760, 0.843]** |
+| `evidence` (#37) | 0.840 [0.800, 0.877] |
+
+| Question type (n) | `retrieval-dense` | `full` | harness | `evidence` |
+|---|---|---|---|---|
+| single-session-user (49) | 0.939 | 0.857 | 0.959 | 0.980 |
+| single-session-assistant (39) | 0.923 | 1.000 | 0.974 | 1.000 |
+| single-session-preference (21) | 0.524 | 0.381 | 0.762 | 0.810 |
+| multi-session (93) | 0.538 | 0.613 | 0.677 | 0.710 |
+| temporal-reasoning (93) | 0.538 | 0.720 | 0.796 | 0.806 |
+| knowledge-update (55) | 0.764 | 0.636 | 0.782 | 0.891 |
+| answerable (332) | 0.657 | 0.705 | 0.798 | 0.840 |
+| abstention (18) | 0.944 | 0.778 | 0.889 | 0.833 |
+
+| Harness against | Gained / lost | Exact McNemar p |
+|---|---|---|
+| `retrieval-dense` | 66 / 20 | < 0.001 |
+| `full` | 59 / 26 | < 0.001 |
+| `evidence` | 24 / 37 | 0.12 |
+
+- **The dev result holds on questions the method was not chosen on, and is larger:** 13 points
+  over plain retrieval (dev: 10) and 9 over reading the whole history (dev: 6, unpaired).
+- **It is not distinguishable from the evidence ceiling** (3.7 points below, p = 0.12).
+- **Loss trace (332 answerable):** evidence recalled for 318 (257 correct), kept but not
+  recalled for 13, noted then dropped for 1. With the evidence recalled, 61 are still wrong.
+- 2 of 350 harness answers reached the 1,024-token cap; 1 note-writing reply was unusable.
+  No identical answer was graded differently between the harness and `retrieval-dense` (0
+  of 67).
+- Cost of the two new runs: about $6.
+
+### DeepSeek-V4.1-Flash and Kimi-K3.1-Pro, dev 150
+
+Same harness, `minimal`, dev split (set `160d15d13ba2`), variant `s`, 2,000 / 2,000, Sail
+tier `asap`, same judge, run with `longmemeval.run` (1,024-token answer cap). `full` and
+`evidence` are the #43 rows, which were run uncapped; they are unpaired here. No answer in
+these runs was cut off or refused.
+
+| Condition | DeepSeek | Kimi |
+|---|---|---|
+| `retrieval-dense` | 0.747 [0.673, 0.813] | 0.813 [0.747, 0.873] |
+| `memory-lru-archive-dense-record` | **0.853 [0.793, 0.907]** | **0.920 [0.873, 0.960]** |
+| `full` (#43) | 0.760 [0.687, 0.827] | 0.933 [0.893, 0.967] |
+| `evidence` (#43) | 0.873 [0.813, 0.920] | 0.947 [0.907, 0.980] |
+
+- **On DeepSeek the harness beats plain retrieval:** 21 gained / 5 lost (p = 0.0025), with
+  multi-session 0.825 against 0.625 and temporal-reasoning 0.825 against 0.575.
+- **On Kimi too:** 19 gained / 3 lost (p < 0.001), with multi-session 0.875 against 0.675 and
+  temporal-reasoning 0.875 against 0.700. Kimi reads the whole history well (`full` 0.933),
+  and the harness on 2,000 tokens is 1.3 points below it, unpaired.
+- Loss traces: evidence recalled for 128 of 138 answerable questions on DeepSeek (112
+  correct) and 129 on Kimi (121 correct). No note-writing reply was unusable on Kimi.
+- **Run-to-run difference:** Ty's run of the same DeepSeek `retrieval-dense` on another
+  machine scored 0.720 (#58), 2.7 points below this one.
+- Cost: about $4 for the DeepSeek pair and about $82 for the Kimi pair, nearly all of it
+  note writing.
+
+### 500-conversation histories on DeepSeek and GLM, all 150 dev questions (#59)
+
+The Qwen long-history pair (entry of 2026-12-02) repeated on other models: `--variant m`,
+set `160d15d13ba2`, `minimal`, 2,000 / 2,000, 1,024-token answer cap, same judge. DeepSeek
+on tier `asap`, GLM on `flex`. No answer in any of the four runs was cut off or refused.
+
+| `m`, dev 150, `minimal` | Overall [95% CI] | SS-user | SS-assistant | SS-preference | multi-session | temporal | knowledge-update | abstention |
+|---|---|---|---|---|---|---|---|---|
+| DeepSeek `retrieval-dense` | 0.567 [0.487, 0.647] | 0.714 | 0.824 | 0.444 | 0.450 | 0.350 | 0.870 | 0.833 |
+| DeepSeek `memory-lru-archive-dense-record` | **0.720** [0.647, 0.793] | 0.952 | 0.824 | 0.556 | 0.600 | 0.650 | 0.826 | 0.917 |
+| GLM-5.3 `retrieval-dense` | 0.633 [0.560, 0.713] | 0.810 | 0.824 | 0.778 | 0.450 | 0.475 | 0.870 | 1.000 |
+| GLM-5.3 `memory-lru-archive-dense-record` | **0.727** [0.653, 0.800] | 0.905 | 0.824 | 0.889 | 0.600 | 0.575 | 0.913 | 0.833 |
+
+- **DeepSeek, harness against `retrieval-dense`, paired: +0.153 [+0.093, +0.220], 25 gained
+  / 2 lost, exact McNemar p < 0.0001.** Larger than on the 50-conversation histories
+  (+0.107, 21 / 5) and than Qwen's on `m` (+0.080, 20 / 8).
+- **The gain is again in temporal reasoning (+0.300) and multi-session (+0.150),** with
+  single-session-user up 0.238.
+- **DeepSeek's harness on `m` scores what its `retrieval-dense` scores on `s`** (0.720
+  against 0.747): ten times the history costs plain retrieval 18 points and the harness 13.
+- **Loss trace (DeepSeek harness, 138 answerable):** evidence recalled for 95 (81 correct);
+  kept but not recalled for 40 (14 correct); never noted for 3. On `s` it was recalled for
+  128, so recall, not note writing, is what the longer history costs.
+- **GLM, harness against `retrieval-dense`, paired: +0.093 [+0.027, +0.160], 20 gained / 6
+  lost, exact McNemar p = 0.009.** On the 50-conversation histories GLM's gain at `minimal`
+  was not significant (+0.033, 14 / 9, p = 0.41). Multi-session is up 0.150 and temporal
+  0.100; abstention drops from 12 of 12 to 10 of 12.
+- **GLM on the 30-question subset (`779d9c00526f`) against the other machine's `full`:**
+  harness 22 of 30, `retrieval-dense` 19, `full` 13 (0.433); harness against `full` 13
+  gained / 4 lost, p = 0.049. Thirty questions, so a wide interval.
+- **Loss trace (GLM harness, 138 answerable):** evidence recalled for 81 (75 correct); kept
+  but not recalled for 56 (24 correct); never noted for 1. GLM recalls less of the evidence
+  than DeepSeek (81 against 95) but answers more of the unrecalled questions.
+- **All three models now gain on `m`:** Qwen +0.080 (20 / 8), DeepSeek +0.153 (25 / 2), GLM
+  +0.093 (20 / 6).
+- **Plain retrieval on `m` is close across the three models:** Qwen 0.573, DeepSeek 0.567,
+  GLM 0.633.
+- Cost: about $43 for all DeepSeek calls on 2026-12-03 and 2026-12-04, which includes the
+  `s` pair (about $4); nearly all of the rest is note writing on `m`.
+  GLM is not in the price table, so by hand from token counts at $0.40 / $1.80 per million:
+  about $178 for both GLM runs, nearly all of it note writing (404M input tokens).
+
+
+## 2026-12-03: the LongMemEval harness on ProAgentBench: no gain over `evict-lru`
+
+`evict-lru-archive-dense-record` is the LongMemEval harness wired into the ProAgentBench
+registry: `evict-lru` plus the archive, embedding recall, and quotes from the raw activity
+record with a quarter of the recall for notes. Same settings as the 2026-11-28 runs it is
+compared with: decision set `2082d12d8b8f` (1,994 decisions, 7 users), store 400 / recall
+150, Haiku 5.5 decisions, prompt `evidence`. One run. Paired differences are harness minus
+baseline with 95% bootstrap CIs (`evaluation.compare`); bold = CI excludes zero.
+
+| Against | Decisions | AUROC | Accuracy | False alarm |
+|---|---|---|---|---|
+| `evict-lru` | all (1,994) | +0.008 [-0.011, +0.028] | +0.004 [-0.018, +0.028] | -0.010 [-0.040, +0.021] |
+| `evict-lru` | fresh (733) | -0.011 [-0.050, +0.028] | +0.015 [-0.022, +0.050] | -0.042 [-0.086, +0.006] |
+| `evict-lru` | in-window (1,261) | +0.002 [-0.022, +0.025] | -0.002 [-0.029, +0.028] | +0.022 [-0.024, +0.068] |
+| `none` | all (1,994) | +0.003 [-0.014, +0.019] | **-0.020 [-0.039, -0.001]** | **-0.042 [-0.070, -0.014]** |
+| `none` | fresh (733) | +0.019 [-0.012, +0.054] | +0.005 [-0.023, +0.037] | -0.024 [-0.060, +0.012] |
+| `none` | in-window (1,261) | -0.002 [-0.024, +0.021] | **-0.034 [-0.059, -0.010]** | **-0.061 [-0.099, -0.019]** |
+
+- **The additions that took LongMemEval from 0.400 to 0.780 change nothing here:** against
+  `evict-lru` no difference on any reading. Harness AUROC 0.620, accuracy 0.583.
+- **Against no memory it ranks no better and says yes less often:** AUROC is unchanged;
+  accuracy and false alarms both fall because fewer decisions are answered yes (0.416 of
+  decisions).
+- **Limit: the budget.** At 150 recall tokens the harness shows one or two notes and two or
+  three quoted activity lines (133 tokens per decision). It was run at 400 / 150 to pair
+  with the existing runs; the 2,000 / 2,000 run is below.
+- The store went over budget at 66 of 96 sleeps (7 of 7 users); 848 notes were demoted.
+- Cost: about $0.90 (decisions $0.62).
+
+### At the LongMemEval budgets (store 2,000 / recall 2,000)
+
+The same two conditions at the budgets the harness uses on LongMemEval, same decision set,
+model and prompt. `evict-lru` was rerun at 2,000 / 2,000 for the pair; `none` is the
+2026-11-28 run (it has no memory, so no budget). One run each.
+
+| Against | Decisions | AUROC | Accuracy | False alarm |
+|---|---|---|---|---|
+| `evict-lru` at 2,000 / 2,000 | all (1,994) | +0.009 [-0.007, +0.025] | +0.006 [-0.015, +0.025] | +0.019 [-0.008, +0.046] |
+| `evict-lru` at 2,000 / 2,000 | fresh (733) | -0.027 [-0.061, +0.008] | +0.001 [-0.029, +0.031] | -0.018 [-0.055, +0.020] |
+| `evict-lru` at 2,000 / 2,000 | in-window (1,261) | +0.006 [-0.017, +0.029] | +0.008 [-0.018, +0.034] | **+0.057 [+0.018, +0.096]** |
+| `none` | all (1,994) | **+0.022 [+0.004, +0.041]** | -0.004 [-0.025, +0.018] | -0.031 [-0.061, +0.002] |
+| `none` | fresh (733) | **+0.069 [+0.025, +0.110]** | +0.015 [-0.019, +0.049] | -0.006 [-0.048, +0.036] |
+| `none` | in-window (1,261) | +0.009 [-0.014, +0.038] | -0.014 [-0.040, +0.010] | **-0.057 [-0.103, -0.015]** |
+
+- **Still no gain over `evict-lru`:** AUROC 0.639 against 0.630 and accuracy 0.599 against
+  0.593. The only interval that excludes zero is in-window false alarms, which rise. The
+  archive and the quotes from the activity record add nothing the notes do not give.
+- **With the larger budget, memory ranks a little better than no memory:** AUROC +0.022
+  overall and +0.069 on fresh decisions (0.481 to 0.550), with accuracy unchanged. That
+  gain is not specific to the harness: `evict-lru` at 2,000 / 2,000 has AUROC 0.630 overall
+  and 0.577 on fresh decisions (unpaired against `none`; that pair was not computed).
+- **So the budget mattered more than the harness here.** At 400 / 150 the harness did not
+  move AUROC against `none`; at 2,000 / 2,000 it does, and plain `evict-lru` sits beside it.
+- The harness put 1,921 memory tokens in each decision prompt (`evict-lru`: 1,540).
+- The store went over budget at 29 of 96 sleeps (4 of 7 users); 594 notes were demoted.
+- Cost: decisions $1.29 for the harness and $0.98 for `evict-lru`.
+
+
+## 2026-12-02: memory harness on LongMemEval, Qwen3.6-35B-A3B at `minimal` (dev)
+
+What each part of the harness buys, measured against the no-harness baselines of #37 under
+the same settings. Development only; the held-out 350 questions were run afterwards (entry of 2026-12-03).
+
+### Setup
+
+- **Model and settings as in #37:** `Qwen/Qwen3.6-35B-A3B`, `--effort minimal`, answer cap
+  1,024 tokens, Sail `flex` tier. Notes are written by the same model at the same effort.
+- **Budgets:** the answer prompt gets 2,000 tokens of memory (`--history-budget 2000`) and the
+  note store holds 2,000 tokens (`--store-budget 2000`). The whole history is 115k to 130k
+  ruler tokens, so the answer sees under 2% of it.
+- **Questions:** dev split, 150 questions, set `160d15d13ba2`; 138 answerable, 12 abstention.
+- **Judge:** `claude-opus-5-5`, medium effort, Claude Code subagents, as in #37.
+- **Intervals** are 95% bootstrap. **Paired tests** are exact McNemar on the questions where
+  two runs differ, written as gained / lost.
+- **Baselines from #37 on the same questions:** `full` 0.720 [0.647, 0.787], `evidence`
+  (ceiling) 0.827 [0.767, 0.887]. Their per-question grades are not in this checkout, so
+  comparisons with them are unpaired.
+
+### What each addition bought
+
+Each row adds one thing to the row above it, except the two retrieval rows, which have no
+notes and make no model calls.
+
+| Condition | What it is | Accuracy |
+|---|---|---|
+| `memory-lru` | notes only; evicted notes are deleted | 0.400 [0.320, 0.480] |
+| `memory-lru-archive` | evicted notes are demoted to an archive recall still searches; recall quotes the raw conversation behind the notes it shows | 0.600 [0.527, 0.680] |
+| `memory-lru-archive-dense` | recall ranked by sentence embeddings instead of character overlap | 0.760 [0.687, 0.827] |
+| `memory-lru-archive-dense-record` | quotes may come from anywhere in the raw record; notes get a quarter of the recall budget instead of half | **0.780 [0.713, 0.847]** |
+| `retrieval-lexical` | most relevant passages of the whole history, character overlap | 0.440 [0.360, 0.520] |
+| `retrieval-dense` | the same, sentence embeddings | 0.680 [0.607, 0.753] |
+
+| Question type (n) | `memory-lru` | `-archive` | `-archive-dense` | `-archive-dense-record` | `retrieval-dense` | `full` (#37) | `evidence` (#37) |
+|---|---|---|---|---|---|---|---|
+| single-session-user (21) | 0.571 | 0.952 | 1.000 | 1.000 | 1.000 | 0.952 | 1.000 |
+| single-session-assistant (17) | 0.294 | 0.529 | 0.882 | 0.941 | 0.882 | 1.000 | 1.000 |
+| single-session-preference (9) | 0.556 | 0.333 | 0.667 | 0.778 | 0.778 | 0.667 | 0.778 |
+| multi-session (40) | 0.175 | 0.375 | 0.700 | 0.700 | 0.475 | 0.525 | 0.700 |
+| temporal-reasoning (40) | 0.350 | 0.600 | 0.600 | 0.600 | 0.450 | 0.600 | 0.775 |
+| knowledge-update (23) | 0.739 | 0.826 | 0.870 | 0.913 | 0.957 | 0.870 | 0.870 |
+| answerable (138) | 0.355 | 0.565 | 0.746 | 0.761 | 0.667 | 0.710 | 0.819 |
+| abstention (12) | 0.917 | 1.000 | 0.917 | 1.000 | 0.833 | 0.833 | 0.917 |
+
+- **The best harness, on under 2% of the history, scores 6 points above reading all of it**
+  (0.780 against 0.720) and 5 below the evidence ceiling. The intervals overlap and the
+  comparison is unpaired, so this is "at least as good", not "better".
+- **Embedding recall is the largest single step:** best against `memory-lru-archive`, 33
+  gained / 6 lost (p < 0.001).
+- **Notes add to retrieval:** best against `retrieval-dense`, 18 / 3 (p = 0.0015). The gain
+  is in multi-session (0.700 against 0.475) and temporal-reasoning (0.600 against 0.450).
+- **Quoting from the whole record is not separable from quoting behind the shown notes:**
+  7 / 4 (p = 0.55). It is kept because it makes recall independent of which notes exist.
+- **A larger store did not help the lexical version:** `memory-lru-archive` with an 8,000
+  token store scored 0.520 [0.440, 0.600].
+
+### Where the best run loses
+
+Loss trace for `memory-lru-archive-dense-record`, 138 answerable questions:
+
+| Stage | Questions | Correct |
+|---|---|---|
+| evidence never noted | 4 | 2 |
+| noted, not recalled | 6 | 3 |
+| recalled | 128 | 100 |
+
+- Every evidence turn was quoted for 87 questions, of which 72 were answered correctly.
+- 28 questions were lost with the evidence recalled: the model had the material and still
+  answered wrong. This is why the run sits near the `evidence` ceiling.
+- 141 note-writing replies were unusable (see the note-writing section below).
+
+### Two recall switches that did not help
+
+| Condition | Accuracy | Against best |
+|---|---|---|
+| `…-record-widen`: the three best notes are added to the search query | 0.773 [0.707, 0.840] | 4 / 5 |
+| `…-record-dated`: notes shown oldest first with their dates | 0.767 [0.700, 0.833] | 2 / 4 |
+| `…-record-widen-dated` | 0.753 [0.680, 0.820] | 4 / 8 |
+
+- Widening raised the questions with every evidence turn quoted from 87 to 99 and
+  temporal-reasoning from 0.600 to 0.675, but lost as much elsewhere. Both switches stay in
+  the code, off.
+
+### Forgetting: deletion, policy, and an oracle
+
+Same embeddings, no archive: an evicted note is gone.
+
+| Condition | Accuracy | Evidence noted, then dropped (of 138) |
+|---|---|---|
+| `memory-oldest-dense` | 0.373 [0.300, 0.453] | 86 |
+| `memory-lru-dense` | 0.387 [0.307, 0.467] | 72 |
+| `memory-lru-dense-oracle`: never evicts a note written from an evidence turn | 0.640 [0.560, 0.713] | 0 |
+| `memory-lru-archive-dense-record` (demote, quote the record) | 0.780 [0.713, 0.847] | 0 |
+
+- **The policy does not matter here:** `oldest` against `lru`, 4 / 6 (p = 0.75).
+- **Deleting costs about 25 points that a perfect policy would get back:** oracle against
+  `lru`, 40 / 2 (p < 0.001).
+- **Demotion beats the perfect policy:** best against oracle, 31 / 10 (p = 0.0015). With
+  every needed note kept, notes alone still lose detail: 0.294 on single-session-assistant
+  against 0.941 with quotes.
+- **Better search does not rescue deleted notes:** `memory-lru-dense` against `memory-lru`,
+  5 / 7 (p = 0.77).
+- **Limit.** LongMemEval asks one question after the whole history, so nothing is recalled
+  while the store fills. `lru` therefore orders by when a note was last written or updated, and policies that use recall
+  counts cannot be told apart on this benchmark.
+
+### 500-conversation histories (`--variant m`, first 30 dev questions)
+
+Histories have a median of about 476 sessions and 1.2M ruler tokens, more than four times
+Qwen's context. `full` keeps the newest 260,000 tokens. Set `779d9c00526f`: 29 answerable.
+
+| Condition | Accuracy | Same 30 questions on `s` |
+|---|---|---|
+| `full`, newest 260,000 tokens | 0.167 [0.033, 0.300] | |
+| `retrieval-dense`, 2,000 tokens | 0.600 [0.433, 0.767] | 0.733 |
+| `memory-lru-archive-dense-record`, 2,000 / 2,000 | 0.633 [0.467, 0.800] | 0.800 |
+| `…-record-widen` | 0.600 [0.433, 0.767] | |
+
+- **Once the history no longer fits, both memory conditions beat the model's own context:**
+  harness against `full`, 16 / 2 (p = 0.0013).
+- **Harness and plain retrieval are tied at this size:** 4 / 3. Thirty questions cannot
+  separate them.
+- Loss trace: evidence recalled for 18 of 29 (12 correct), noted but not recalled for 6
+  (1 correct), never noted for 5 (all 5 correct, from record quotes). The store held about
+  29 notes of roughly 630 written per question. 694 note-writing replies were unusable.
+
+### 500-conversation histories, all 150 dev questions
+
+The same two conditions on every dev question (set `160d15d13ba2`), after the note-writing
+fix below. Recall budget 2,000 tokens, store budget 2,000.
+
+| Type (n) | `retrieval-dense` | `memory-lru-archive-dense-record` | Harness on `s` |
+|---|---|---|---|
+| single-session-user (21) | 0.762 | 0.905 | 1.000 |
+| single-session-assistant (17) | 0.824 | 0.765 | 0.941 |
+| single-session-preference (9) | 0.556 | 0.667 | 0.778 |
+| multi-session (40) | 0.450 | 0.500 | 0.700 |
+| temporal-reasoning (40) | 0.325 | 0.525 | 0.600 |
+| knowledge-update (23) | 0.870 | 0.826 | 0.913 |
+| overall (150) | 0.573 [0.493, 0.653] | 0.653 [0.573, 0.727] | 0.780 [0.713, 0.847] |
+
+- **The harness beats plain retrieval at this size too:** 20 / 8 (p = 0.036). On `s` the
+  same pair is 18 / 3 (p = 0.0015). Half of the gains (10 of 20) are temporal-reasoning.
+- **Ten times the history costs both about the same:** retrieval drops 0.680 to 0.573, the
+  harness 0.780 to 0.653.
+- **Recall is now where the harness loses.** Evidence was recalled for 97 questions (70
+  correct) and kept but not recalled for 41 (17 correct); on `s` those were 131 and 7. No
+  question lost its evidence at note-writing or eviction. The store held a median of 28
+  notes with 627 in the archive; 1 note-writing reply was unusable.
+- Cost: about $26 for the harness run (most of it note-writing), cents for retrieval.
+
+### Note-writing replies that could not be read
+
+- **Cause.** 141 note-writing replies were unusable in the best run (about 1 per question)
+  and 694 in the 30-question `m` run. Across every cached Qwen note-writing reply, 1,509 of
+  39,436 failed to parse, in two ways:
+  - 555 held real operations in a shape the parser refused: inside a copy of the schema
+    with unbalanced braces, as a bare list, or as a single operation.
+  - 954 only repeated the schema.
+- **Fix.** The first kind is now read. A reply that is still unusable is asked for once
+  more, with a sentence saying what was wrong.
+- **Result, same condition rerun:** 0 unusable replies; evidence never noted falls from 4
+  questions to 0; accuracy unchanged at 0.780 [0.713, 0.847] (2 gained / 2 lost).
+- The fix closes a hole without moving the score, because quotes from the raw record were
+  already covering most of what the missing notes would have held.
+
+### Notes that work out relative dates: no gain
+
+Wrong temporal-reasoning answers in the best run are mostly date arithmetic at answer time
+("three weeks ago" in a note dated by its conversation), not missing evidence: 32 of 40 had
+the evidence recalled and 19 were right. `…-record-resolve` asks the note writer to add the
+date a relative mention works out to.
+
+| Condition | Accuracy | temporal-reasoning | Against best |
+|---|---|---|---|
+| `memory-lru-archive-dense-record` (with the note-writing fix) | 0.780 [0.713, 0.847] | 0.600 | |
+| `memory-lru-archive-dense-record-resolve` | 0.753 [0.687, 0.820] | 0.600 | 8 / 12 (p = 0.50) |
+
+- Temporal-reasoning did not move (3 gained / 3 lost). Not adopted; the condition stays for
+  the record.
+
+### Searching again after seeing the first search: more evidence, no gain
+
+Recall is one search with the question. `…-record-again` makes it a loop of two: the model is
+shown what the question found and may write up to two more searches for what is missing (or
+`NONE`); the question and each further search then take turns picking passages. The recall
+keeps its 2,000 tokens; the cost is one more model call per question.
+
+| Condition | Accuracy | multi-session | temporal-reasoning | Against best |
+|---|---|---|---|---|
+| `memory-lru-archive-dense-record` | 0.780 [0.713, 0.847] | 0.700 | 0.600 | |
+| `memory-lru-archive-dense-record-again` | 0.747 [0.673, 0.813] | 0.600 | 0.550 | 3 / 8 (p = 0.23) |
+| `memory-lru-archive-dense-record-again-keyword` | 0.760 [0.693, 0.827] | 0.600 | 0.625 | 5 / 8 (p = 0.58) |
+
+`…-again-keyword` ranks the further searches by keyword match (BM25 over whole words)
+instead of by embeddings; the question itself is still ranked by embeddings.
+
+- The model asked for further searches on 78 of 150 questions and said nothing was missing
+  on 72, in both runs.
+- **Ranked by embeddings, the further searches found no more evidence:** on those 78
+  questions the recall quoted 91 of 154 evidence turns, against 93 with the question alone.
+  They only moved budget away from the passages the question itself ranked highest.
+- **Ranked by keyword, they found more evidence, and accuracy still did not rise:** 114 of
+  154 evidence turns quoted, and every evidence turn quoted for 55 of the 78 questions
+  against 41. Accuracy on the 78 was 0.615 against 0.654. With the evidence in front of it,
+  the model at `minimal` still gets the multi-session and temporal questions wrong: on `s`
+  the limit is answering, not recall.
+- One loss of the embeddings run is the grader, not the method: the answer was word for word
+  the same as in the best run and was graded differently (1 of 87 identical answers; 0 of 89
+  in the keyword run).
+- **At effort `medium` the keyword loop changes nothing:** 0.807 [0.747, 0.867] against the
+  harness's 0.813 at `medium`, 2 / 3. The model asked for further searches on 39 questions
+  instead of 78, and they added little evidence (36 of 66 evidence turns quoted, against
+  33). No identical answer was graded differently (0 of 112).
+- **On the 500-conversation histories the keyword loop is ahead, not significantly:** 0.680
+  [0.607, 0.753] against the harness's 0.653, paired 12 gained / 8 lost (p = 0.50);
+  multi-session 0.625 against 0.500, temporal-reasoning 0.525 both, single-session-preference
+  0.444 against 0.667 (n = 9). The model asked for further searches on 99 of 150 questions.
+  On those the recall quoted 114 of 190 evidence turns against 79, and every evidence turn
+  for 47 of 92 questions against 30; accuracy on the 99 was 0.596 against 0.556. No
+  identical answer was graded differently (0 of 59). One run; 150 questions cannot tell a
+  gain of this size from none.
+- Neither is adopted; the conditions stay for the record. The keyword loop reliably finds
+  more evidence at both history sizes; whether that turns into accuracy on long histories
+  needs more questions than the dev split has. Not tried with a stronger model, where others
+  report that search loops pay off.
+
+### The same harness at effort `medium`
+
+One run of `memory-lru-archive-dense-record` (with the note-writing fix) at `--effort medium`,
+notes written at `medium` too, other settings unchanged. Baselines are #37's `medium` runs.
+
+| Qwen3.6-35B-A3B, dev 150 | `minimal` | `medium` |
+|---|---|---|
+| `full` (#37) | 0.720 [0.647, 0.787] | 0.773 [0.700, 0.840] |
+| `memory-lru-archive-dense-record`, 2,000 / 2,000 | 0.780 [0.713, 0.847] | 0.813 [0.747, 0.873] |
+| `evidence`, ceiling (#37) | 0.827 [0.767, 0.887] | 0.873 [0.813, 0.927] |
+
+| Question type (n) | harness `medium` | `full` `medium` (#37) |
+|---|---|---|
+| single-session-user (21) | 1.000 | 1.000 |
+| single-session-assistant (17) | 0.941 | 1.000 |
+| single-session-preference (9) | 0.667 | 0.556 |
+| multi-session (40) | 0.750 | 0.675 |
+| temporal-reasoning (40) | 0.775 | 0.700 |
+| knowledge-update (23) | 0.783 | 0.783 |
+| answerable (138) | 0.812 | 0.761 |
+| abstention (12) | 0.833 | 0.917 |
+
+- **The picture holds at `medium`:** the harness sits between `full` and the ceiling, 4
+  points above `full` and 6 below the ceiling, with overlapping intervals (unpaired).
+- **Reasoning, not recall, moved temporal-reasoning:** 0.600 at `minimal` to 0.775 at
+  `medium` with the same recall. Harness `medium` against harness `minimal` overall: 12
+  gained / 7 lost (p = 0.36).
+- Loss trace at `medium`: evidence recalled for 128 of 138 (107 correct), kept but not
+  recalled for 8 (3), never noted for 2 (2).
+
+### The same harness on GLM-5.3 (#46)
+
+Run by Ty on GLM-5.3 at `minimal`, dev 150, same settings and judge; `full` and `evidence` are
+the #37 baselines. The harness row is the run at `0ae7a3e` (with the note-writing fix); the
+other rows were run at `d13e908`.
+
+| Condition | Accuracy | multi-session | temporal-reasoning | knowledge-update |
+|---|---|---|---|---|
+| `memory-lru-archive` | 0.633 [0.560, 0.713] | 0.375 | 0.725 | 0.826 |
+| `retrieval-dense` | 0.780 [0.713, 0.847] | 0.625 | 0.675 | 0.913 |
+| `memory-lru-archive-dense-record` | 0.813 [0.747, 0.873] | 0.750 | 0.650 | 0.870 |
+| `full` | 0.867 [0.813, 0.920] | 0.775 | 0.875 | 0.826 |
+| `evidence` | 0.920 [0.873, 0.960] | 0.875 | 0.900 | 0.913 |
+
+- **The gain over the earlier harness carries over:** at `d13e908`, 38 gained / 9 lost against
+  `memory-lru-archive` (p < 0.001), 19 points against 18 on Qwen.
+- **On GLM the harness is not above reading the whole history:** against `full`, 10 / 18
+  (p = 0.19). GLM's `full` is 5 points under its ceiling, so there is little room.
+- **Harness against plain retrieval is not established on GLM:** 14 / 9 (p = 0.41), against
+  18 / 3 on Qwen.
+- **On the 500-conversation histories GLM's own context fails:** `full` on the 30-question
+  set with the newest 1,046,000 tokens scored 0.433 [0.267, 0.600], against 0.867 on `s` for
+  the same questions. No GLM harness run on `m` is recorded yet.
+
+### Cost
+
+Qwen bills about $0.06 per million tokens. The runs of 2026-12-01 and 2026-12-02 in this
+entry, without the two older `memory-lru` and `memory-lru-archive` runs: about $18, of which
+the `medium` run is roughly $8.
+
 ## 2026-11-30: No-harness baselines, Kimi-K3.1-Pro and DeepSeek-V4.1-Flash, at three reasoning efforts (#38)
 
 ### Setup

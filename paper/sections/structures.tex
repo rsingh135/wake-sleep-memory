@@ -1,0 +1,105 @@
+\section{Other memory structures}
+
+We tried three other ways of laying out the same memory, each within the same 2{,}000
+billed tokens.
+
+\paragraph{Images of text.} Vision models charge for an image by its pixels, and small
+text in an image costs fewer tokens than the same text as text
+\citep{wei2025deepseekocr}. We keep the best quotes as text and draw the rest as images,
+one per day of conversation, at the smallest font the model reads back correctly. For Qwen
+an image costs about 0.6 tokens per token of text drawn, so more quotes fit.
+
+\paragraph{Pages.} At sleep, the model files each new note onto one or two pages by
+subject, like a personal wiki. Recall shows whole pages instead of separate notes. In a
+second version the model sees the list of pages and chooses up to three to open.
+
+\paragraph{Two lengths of quote.} Half of the room for quotes holds the best passages
+whole; the other half holds twice as many passages cut to the 30 tokens around their most
+relevant sentence.
+
+% docs/results.md: 2026-12-12 (noise, excerpts), 2026-12-09 (pages), 2026-12-07/08 (images).
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Layout (Qwen) & Dev (150) & Held-out (350) \\
+\midrule
+Text (5 runs, s.d.\ 0.022) & 0.815 & 0.851 \\
+Pages & 0.813 & -- \\
+Pages, model opens them & 0.787 & -- \\
+Two lengths of quote (4 runs) & 0.818 & -- \\
+Images of text (2 runs each) & 0.860 & 0.871 \\
+\bottomrule
+\end{tabular}
+\caption{Other layouts of the same memory. Held-out runs here use reasoning; run counts are for development (held-out text is one
+run, images two). Repeated runs
+of one layout differ by about 2 points, so development differences under about 4 points
+are not evidence.}
+\label{tab:structures}
+\end{table}
+
+\paragraph{Pages and two-length quotes made no difference.} Both are within the spread of
+the text design's own repeated runs (Table~\ref{tab:structures}). The two-length layout
+did what it was built to do, quoting 211 of the 266 evidence turns instead of 183, and the
+answers were no better. Letting the model choose pages was slightly worse.
+
+\paragraph{Images helped the weakest model only.} On Qwen, images scored 0.860 on
+development (10 questions gained, 3 lost against text, $p=0.09$) and 0.871 against 0.851 on the held-out questions. Averaged over two held-out
+runs of each, the gain is 2.4 points with a 95\% interval of 0.0 to 5.0: suggestive, not
+established. On two stronger models there was none: DeepSeek-V4.1-Flash scored 0.880 with
+images against 0.887 with text, and Kimi-K3.1-Pro 0.907 against 0.920. The gain on Qwen
+is also not from the extra quotes. On questions where images added evidence it won and
+lost equally; the gain came on questions where both layouts showed the same evidence,
+where Qwen's accuracy rose from 0.82 to about 0.90. The stronger models were already at
+0.93 and 0.96 there.
+
+\paragraph{The reader is what limits the score.} To separate the memory from the model
+reading it, we took the memory Qwen had written and recalled, and had Kimi answer from it
+(Table~\ref{tab:reader}). Kimi scored 0.880 where Qwen scored 0.815: 12 questions gained
+and 2 lost ($p=0.013$) from the same 2{,}000 tokens. A stronger reader on Qwen's small
+memory does at least as well as Qwen on the oracle's evidence. Reading the 28 questions
+Qwen missed in one run points the same way: in 20 of them every fact needed was in the
+recall (Table~\ref{tab:errors}).
+
+% docs/results.md 2026-12-12, "Who limits the score".
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}llc@{}}
+\toprule
+Memory written by & Read by & Accuracy \\
+\midrule
+Qwen & Qwen & 0.815 \\
+Qwen & Kimi & 0.880 \\
+Kimi & Kimi & 0.920 \\
+Oracle & Qwen & 0.867 \\
+Oracle & Kimi & 0.940 \\
+\bottomrule
+\end{tabular}
+\caption{The same memory read by two models (development questions).}
+\label{tab:reader}
+\end{table}
+
+% docs/results.md 2026-12-12, "Why the text harness is wrong when it is wrong".
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lc@{}}
+\toprule
+Main cause of a wrong answer & Questions \\
+\midrule
+Says it does not know; the answer is in the recall & 6 \\
+Only part of the evidence in the recall & 6 \\
+Date arithmetic & 4 \\
+Counting or adding up & 3 \\
+Uses an old value though the new one is shown & 3 \\
+Evidence absent from the recall & 2 \\
+Other (generic answer, misreading, doubtful grade) & 4 \\
+\bottomrule
+\end{tabular}
+\caption{The 28 questions Qwen missed in one development run, read against what it was
+shown. In 20 the recall held every fact needed. One reader; not double-checked.}
+\label{tab:errors}
+\end{table}
+
+Taken together, these results say that a small model's memory holds more than the model
+gets out of it. That is the case for a local assistant: a layout that makes the evidence
+easier to use can help a small model, and has nothing to add for a strong one.

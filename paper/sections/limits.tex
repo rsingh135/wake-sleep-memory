@@ -1,0 +1,18 @@
+\section{What did not work, and limits}
+
+\paragraph{What did not work.} Filing notes into pages, letting the model browse those
+pages, and quoting at two lengths all left accuracy where it was. Images of text gave
+nothing on the two stronger models, and when Qwen answered without reasoning they were at or slightly below text (0.740 to
+0.773 against 0.780). Showing
+more of the evidence did not by itself produce better answers in any of these.
+
+\paragraph{Limits.} All results are on one benchmark and one history length. The image
+result rests on one model, with an interval that reaches zero. Answers were graded by a
+model; grading the same 300 answers twice gave the same verdict on 297, but we have not
+checked the grades against human labels. The design was tuned on the development
+questions, and the pages and two-length layouts were run only there. We ran Qwen on a
+hosted endpoint, not as a compressed build on a personal machine, so the claim about local
+use is about the size of the model and not a measurement of it.
+
+\paragraph{Next.} The direct test of the local-assistant case is to repeat the image and
+reader comparisons on several small models, running on the hardware they are meant for.

@@ -15,6 +15,8 @@ dependencies = [
 [project.optional-dependencies]
 # Multilingual embeddings for relevance (memory.relevance.EmbeddingRelevance), RAG, query similarity.
 embed = ["sentence-transformers>=3"]
+# Text rendered as images for models that read them (harness.optical).
+optical = ["pillow>=10"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]

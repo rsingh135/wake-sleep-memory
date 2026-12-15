@@ -111,6 +111,9 @@ def test_registry_and_unknown_policy() -> None:
             assert factory("u", llm).name == name
     assert CONDITIONS["evict-scored"]("u", llm).config.w_recall == 1.0
     assert CONDITIONS["evict-scored-no-recall"]("u", llm).config.w_recall == 0.0
+    harness = CONDITIONS["evict-lru-archive-dense-record"]("u", llm)
+    assert harness._archive and harness._quote_scope == "record"
+    assert "activity" in harness._quotes_heading
     with pytest.raises(ValueError, match="unknown eviction policy"):
         CacheMemory(llm, policy="random")
 
@@ -420,3 +423,346 @@ def test_overwrite_does_not_drop_a_promoted_note_from_both_levels() -> None:
         "The user adopted a grey cat",
         "The user bought a red kettle",
     ]
+
+
+def test_recall_can_quote_from_the_whole_record_not_only_behind_the_notes_shown() -> None:
+    from datetime import timedelta
+
+    import pytest
+
+    from memory.base import DecisionContext, approx_tokens
+
+    ask = "How much did the kettle cost?"
+    # No budget share for notes before quotes: nothing is shown yet, so the default scope
+    # (the conversations behind the notes shown) has nothing to quote from.
+    memory, day = _chat_memory(archive=True, note_share=0.0)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query=ask)
+    assert "40 dollars" not in memory.recall(ctx, 120)
+
+    memory, _ = _chat_memory(archive=True, note_share=0.0, quote_scope="record")
+    out = memory.recall(ctx, 120)
+    assert "40 dollars" in out and approx_tokens(out) <= 120
+    assert any(
+        p.text.startswith("It cost 40") or "40 dollars" in p.text for p in memory.last_quoted
+    )
+
+    with pytest.raises(ValueError, match="quote scope"):
+        _chat_memory(archive=True, quote_scope="everything")
+
+
+def test_notes_can_be_shown_oldest_first_with_their_dates_within_the_budget() -> None:
+    from datetime import timedelta
+
+    from memory.base import DecisionContext, approx_tokens
+
+    memory, day = _chat_memory(archive=True, dated=True)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="pottery lessons, cat, kettle")
+    out = memory.recall(ctx, 200)
+    notes = [line for line in out.splitlines() if line.startswith("- ")]
+    assert notes == [
+        "- [2023-05-01] The user bought a red kettle",
+        "- [2023-05-02] The user adopted a grey cat",
+        "- [2023-05-03] The user started pottery lessons",
+    ]
+    # The date is part of what the budget pays for.
+    for budget in (8, 14, 30):
+        assert approx_tokens(memory.recall(ctx, budget)) <= budget
+
+
+def test_the_best_notes_can_widen_the_search_of_the_raw_record() -> None:
+    from datetime import datetime
+
+    from memory.cache import Passage, most_relevant
+    from memory.relevance import LexicalRelevance
+
+    day = datetime(2023, 5, 1, 9)
+    kettle = Passage(day, 0, "t", "It cost 40 dollars at the market on Elm Street.")
+    cat = Passage(day, 1, "t", "Miso hates the vacuum cleaner.")
+    ask, note = "Which pet did I adopt?", "The grey cat is called Miso and hates the vacuum"
+    rel = LexicalRelevance()
+    alone = most_relevant(rel, ask, [kettle, cat], 1000)
+    widened = most_relevant(rel, ask, [kettle, cat], 1000, also=[note])
+    # The question alone does not reach the cat's passage at all; the note that matched
+    # the question does, and puts that passage first.
+    assert alone == [kettle]
+    assert widened[0] is cat and len(widened) == 2
+    assert most_relevant(rel, ask, [], 1000, also=[note]) == []
+
+
+def test_further_searches_take_turns_with_the_question() -> None:
+    from datetime import datetime
+
+    from memory.base import approx_tokens
+    from memory.cache import Passage, most_relevant
+    from memory.relevance import LexicalRelevance
+
+    at = datetime(2023, 5, 1, 9)
+    kettle = Passage(at, 0, "", "The red kettle cost 40 dollars at the market.")
+    kettles = Passage(at, 1, "", "The red kettle from the market whistles.")
+    cat = Passage(at, 2, "", "Miso the grey cat hates the vacuum cleaner.")
+    rel, ask = LexicalRelevance(), "What did the red kettle from the market cost?"
+    room = 2 * max(approx_tokens(p.quote) + 1 for p in (kettle, kettles, cat))
+    alone = most_relevant(rel, ask, [kettle, kettles, cat], room)
+    assert cat not in alone and len(alone) == 2
+    # The second search gets the second pick, ahead of the question's second-best passage.
+    both = most_relevant(rel, ask, [kettle, kettles, cat], room, searches=["grey cat Miso"])
+    assert both[1] is cat and len(both) == 2
+    # A search that matches nothing takes no turn and costs nothing.
+    assert most_relevant(rel, ask, [kettle, kettles, cat], room, searches=["zzzz"]) == alone
+
+
+def test_search_replies_are_read_one_query_per_line() -> None:
+    from memory.cache import _searches
+
+    assert _searches("NONE", 2) == [] and _searches(" none.\n", 2) == []
+    assert _searches('1. kettle price\n- "cat name"\n* third', 2) == ["kettle price", "cat name"]
+    assert _searches("kettle\n\nkettle\n", 2) == ["kettle"]
+
+
+def test_search_again_finds_what_the_question_alone_missed() -> None:
+    from datetime import timedelta
+
+    from harness.llm import Completion, Usage
+    from memory.base import DecisionContext, approx_tokens
+
+    asked: list[str] = []
+
+    def reply(text: str):
+        def complete(*, model, prompt, tag, **_):
+            asked.append(prompt)
+            assert tag == "recall_search"
+            return Completion(text=text, model=model, usage=Usage())
+
+        return complete
+
+    question = "What does the pottery teacher's studio look out on, and what did the kettle cost?"
+    kw = {"archive": True, "quote_scope": "record", "note_share": 0.25}
+    budget = 70  # room for two quotes: the question alone spends the second on the cat
+
+    memory, day = _chat_memory(**kw)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query=question)
+    plain = memory.recall(ctx, budget)
+    assert "by the river" in plain and "40 dollars" not in plain
+
+    memory, day = _chat_memory(**kw, search_again=2)
+    memory._llm.complete = reply("red kettle cost dollars market")
+    out = memory.recall(ctx, budget)
+    assert "by the river" in out and "40 dollars" in out and approx_tokens(out) <= budget
+    assert question in asked[0] and "by the river" in asked[0]  # it saw the first search
+    assert memory.stats["further_searches"] == 1
+    assert [p.text for p in memory.last_quoted if "40 dollars" in p.text]
+
+    # Nothing missing: the recall is the plain one, for one more call.
+    memory, day = _chat_memory(**kw, search_again=2)
+    memory._llm.complete = reply("NONE")
+    assert memory.recall(ctx, budget) == plain and memory.stats["further_searches"] == 0
+
+    # A cut-off reply is counted and the first search stands.
+    memory, day = _chat_memory(**kw, search_again=2)
+    memory._llm.complete = lambda *, model, **_: Completion(
+        text="red kettle cost", model=model, usage=Usage(), stop_reason="max_tokens"
+    )
+    assert memory.recall(ctx, budget) == plain and memory.failures["search"] == 1
+
+
+def test_keyword_relevance_ranks_by_the_rare_words_of_the_query() -> None:
+    from memory.relevance import KeywordRelevance
+
+    texts = [
+        "The tram ticket in Lisbon costs 3 euros.",
+        "The hotel in Lisbon is near the old town.",
+        "The hotel in Porto is near the river.",
+    ]
+    rel = KeywordRelevance()
+    tram, hotel, porto = rel.scores("Lisbon tram ticket", texts)
+    assert tram > hotel > porto == 0.0 and tram <= 1.0
+    assert rel.scores("zzzz", texts) == [0.0, 0.0, 0.0] and rel.scores("tram", []) == []
+    assert rel.scores_many(["tram", "Porto"], texts)[1][2] > 0
+
+
+def test_further_searches_can_be_ranked_by_keyword() -> None:
+    from datetime import datetime
+
+    from memory.cache import Passage, most_relevant
+    from memory.relevance import KeywordRelevance, LexicalRelevance
+
+    class Never:
+        def scores(self, query, texts):
+            assert query == "question", "the further search is not ranked by this measure"
+            return [0.0 for _ in texts]
+
+    at = datetime(2023, 5, 1, 9)
+    kettle = Passage(at, 0, "", "The red kettle cost 40 dollars at the market.")
+    cat = Passage(at, 1, "", "Miso the grey cat hates the vacuum cleaner.")
+    found = most_relevant(
+        Never(),
+        "question",
+        [kettle, cat],
+        1000,
+        searches=["Miso"],
+        search_relevance=KeywordRelevance(),
+    )
+    assert found == [cat]
+    assert most_relevant(LexicalRelevance(), "kettle", [kettle, cat], 1000)[0] is kettle
+
+
+def test_quotes_that_cost_less_than_their_text_fit_more_in_the_same_budget() -> None:
+    from datetime import timedelta
+
+    import pytest
+
+    from memory.base import DecisionContext, approx_tokens
+
+    kw = {"archive": True, "note_share": 0.0, "quote_scope": "record"}
+    memory, day = _chat_memory(**kw)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="How much did the kettle cost?")
+    as_text = memory.recall(ctx, 40)
+    assert len(memory.last_quoted) == 1 and approx_tokens(as_text) <= 40
+
+    # At half the cost the same budget holds twice the quotes: more text than the budget,
+    # because the quotes are not going to be sent as text.
+    memory, _ = _chat_memory(**kw, quote_cost=0.5)
+    cheaper = memory.recall(ctx, 40)
+    assert len(memory.last_quoted) == 2 and approx_tokens(cheaper) > 40
+    heading = approx_tokens(memory._quotes_heading) + 1
+    quotes = sum(approx_tokens(p.quote) + 1 for p in memory.last_quoted)
+    assert heading + quotes * 0.5 <= 40
+
+    for bad in (0, -1, 1.5):
+        with pytest.raises(ValueError, match="quote_cost"):
+            _chat_memory(archive=True, quote_cost=bad)
+
+
+def test_the_best_quotes_stay_at_full_cost_and_the_rest_come_under_their_own_heading() -> None:
+    from datetime import timedelta
+
+    import pytest
+
+    from memory.base import DecisionContext, approx_tokens
+    from memory.cache import MORE_QUOTES_HEADING, full_cost, most_relevant
+
+    kw = {"archive": True, "note_share": 0.0, "quote_scope": "record"}
+    memory, day = _chat_memory(**kw, quote_cost=0.5, full_quote_share=0.5)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="How much did the kettle cost?")
+    budget = 90
+    found = memory.recall(ctx, budget)
+    cheap = memory.last_cheap
+    full = [p for p in memory.last_quoted if p not in cheap]
+    assert full and cheap and memory.last_quoted == full + cheap  # best first, then the rest
+    text, more = found.split("\n" + MORE_QUOTES_HEADING + "\n")
+    assert all(p.quote in text for p in full) and all(p.quote in more for p in cheap)
+    assert not any(p.quote in text for p in cheap)
+
+    def tokens(quotes: list) -> int:
+        return sum(approx_tokens(p.quote) + 1 for p in quotes)
+
+    headings = approx_tokens(memory._quotes_heading) + approx_tokens(MORE_QUOTES_HEADING) + 2
+    room = budget - headings
+    assert tokens(full) <= room * 0.5
+    assert headings + tokens(full) + tokens(cheap) * 0.5 <= budget
+    # The same passages a search at the two costs picks, and the same count at full cost.
+    candidates = [p for b in sorted(memory.raw) for p in memory.raw[b]]
+    again = most_relevant(
+        memory._relevance, ctx.query_text, candidates, room, full_tokens=room // 2, rest_cost=0.5
+    )
+    assert again == memory.last_quoted and full_cost(again, room // 2) == len(full)
+
+    with pytest.raises(ValueError, match="full_quote_share"):
+        _chat_memory(archive=True, full_quote_share=0.5)
+    with pytest.raises(ValueError, match="full_quote_share"):
+        _chat_memory(archive=True, quote_cost=0.5, full_quote_share=1.0)
+
+
+def _long_passages():
+    from datetime import datetime, timedelta
+
+    from memory.cache import Passage
+
+    day = datetime(2023, 5, 1, 9)
+    filler = "We talked about the weather."
+    facts = [
+        "The red kettle cost 40 dollars at the market.",
+        "The blue kettle cost 25 dollars online.",
+        "The green kettle cost 60 dollars at the mall.",
+        "The steel kettle cost 80 dollars at the fair.",
+    ]
+    return [
+        Passage(day + timedelta(days=k), 0, f"day {k}", f"day {k}: {filler} {fact} {filler}")
+        for k, fact in enumerate(facts)
+    ]
+
+
+def test_an_excerpt_is_the_sentences_of_a_passage_that_say_most_about_the_question() -> None:
+    from memory.base import approx_tokens
+    from memory.cache import CUT, Passage, excerpt
+    from memory.relevance import LexicalRelevance
+
+    rel = LexicalRelevance()
+    passage = _long_passages()[0]
+    short = excerpt(rel, "How much did the red kettle cost?", passage, 15)
+    assert "red kettle cost 40 dollars" in short.text and "weather" not in short.text
+    assert short.text.endswith(CUT) and approx_tokens(short.text) <= 15 + approx_tokens(CUT)
+    # It starts inside the piece, so its quote says again when it was said.
+    assert short.inner and short.quote.startswith("> day 0: … The red kettle")
+    assert (short.start, short.index, short.label) == (passage.start, 0, passage.label)
+    # The opening sentence keeps the label it already starts with.
+    turn = Passage(passage.start, 0, "t", "t: The kettle is red. Miso hates the vacuum. Ana pots.")
+    opening = excerpt(rel, "Which kettle is red?", turn, 8)
+    assert not opening.inner and opening.quote == "> t: The kettle is red. …"
+    # Sentences next to the best one come along while they fit; a passage that fits is kept.
+    wider = excerpt(rel, "How much did the red kettle cost?", passage, 22)
+    assert (
+        wider.text == "The red kettle cost 40 dollars at the market. We talked about the weather."
+    )
+    small = Passage(passage.start, 0, "t", "The kettle cost 40 dollars.")
+    assert excerpt(rel, "kettle", small, 15) is small
+
+
+def test_quotes_after_the_best_are_cut_to_excerpts_so_more_of_them_fit() -> None:
+    from memory.base import approx_tokens
+    from memory.cache import excerpt, most_relevant
+    from memory.relevance import LexicalRelevance
+
+    rel = LexicalRelevance()
+    ask = "How much did each kettle cost?"
+    candidates = _long_passages()
+    whole = approx_tokens(candidates[0].quote) + 1
+    room = whole * 3
+    plain = most_relevant(rel, ask, candidates, room)
+    assert len(plain) == 3
+
+    def shorter(p):
+        return excerpt(rel, ask, p, 15)
+
+    mixed = most_relevant(rel, ask, candidates, room, full_tokens=whole, shorter=shorter)
+    assert len(mixed) == 4 and mixed[0] in candidates  # the best one whole
+    assert all(p not in candidates and "kettle cost" in p.text for p in mixed[1:])
+    assert sum(approx_tokens(p.quote) + 1 for p in mixed) <= room
+
+
+def test_recall_shows_excerpts_under_their_own_heading_within_the_budget() -> None:
+    from datetime import timedelta
+
+    import pytest
+
+    from memory.base import DecisionContext, approx_tokens
+    from memory.cache import EXCERPTS_HEADING
+
+    kw = {"archive": True, "note_share": 0.0, "quote_scope": "record"}
+    memory, day = _chat_memory(**kw, full_quote_share=0.5, excerpt_tokens=8)
+    ctx = DecisionContext("u", day + timedelta(days=9), [], query="How much did the kettle cost?")
+    budget = 80
+    found = memory.recall(ctx, budget)
+    cheap = memory.last_cheap
+    full = [p for p in memory.last_quoted if p not in cheap]
+    assert full and cheap
+    text, more = found.split("\n" + EXCERPTS_HEADING + "\n")
+    assert all(p.quote in text for p in full) and all(p.quote in more.splitlines() for p in cheap)
+    assert approx_tokens(found) <= budget
+    raw = [p for b in memory.raw for p in memory.raw[b]]
+    assert all(p in raw for p in full) and all(p not in raw for p in cheap)
+
+    with pytest.raises(ValueError, match="excerpt_tokens"):
+        _chat_memory(archive=True, excerpt_tokens=8)
+    with pytest.raises(ValueError, match="excerpt_tokens"):
+        _chat_memory(archive=True, quote_cost=0.5, full_quote_share=0.5, excerpt_tokens=8)
